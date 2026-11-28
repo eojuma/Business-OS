@@ -47,6 +47,28 @@ func TestRequireIPAllowlistAllowsListedAndRejectsOthers(t *testing.T) {
 	}
 }
 
+func TestRequireIPAllowlistMappedAddressMatchesIPv6Prefix(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(RequireIPAllowlist([]string{"::/0"}))
+	called := false
+	router.POST("/callback", func(c *gin.Context) {
+		called = true
+		c.Status(http.StatusOK)
+	})
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/callback", nil)
+	req.RemoteAddr = "[::ffff:203.0.113.7]:5555"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 for an IPv6 prefix covering a mapped address", w.Code)
+	}
+	if !called {
+		t.Fatal("a mapped address inside ::/0 must invoke the handler")
+	}
+}
+
 func TestRequireIPAllowlistEmptyAllowsAll(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

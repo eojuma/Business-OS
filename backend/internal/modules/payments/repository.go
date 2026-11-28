@@ -1,6 +1,7 @@
 package payments
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"time"
@@ -203,17 +204,55 @@ func (r *repository) MarkBufferedMpesaCallbackProcessed(id uuid.UUID) error {
 		Update("processed_at", time.Now()).Error
 }
 
+// reconciliationLockWait bounds how long a review request waits for another
+// reviewer. Waiters poll without holding a pool connection, so a contended row
+// cannot exhaust the pool while the holder runs its queries.
+const reconciliationLockWait = 15 * time.Second
+
 // WithReconciliationLock serializes reconciliation attempts for one source row
-// using a transaction-scoped advisory lock. The lock is held until fn returns,
-// so a claim that expires mid-flight cannot allow a second reviewer to start a
-// competing ledger write.
+// with a session-level advisory lock. The callback uses the normal pool; only
+// the lock itself holds a dedicated connection.
 func (r *repository) WithReconciliationLock(source string, id uuid.UUID, fn func() error) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", source, id.String()).Error; err != nil {
-			return err
+	sqlDB, err := r.db.DB()
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(reconciliationLockWait)
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		conn, connErr := sqlDB.Conn(ctx)
+		if connErr != nil {
+			cancel()
+			if time.Now().After(deadline) {
+				return connErr
+			}
+			time.Sleep(100 * time.Millisecond)
+			continue
 		}
-		return fn()
-	})
+		var locked bool
+		lockErr := conn.QueryRowContext(ctx,
+			"SELECT pg_try_advisory_lock(hashtext($1), hashtext($2))", source, id.String()).Scan(&locked)
+		cancel()
+		if lockErr != nil {
+			_ = conn.Close()
+			return lockErr
+		}
+		if locked {
+			defer func() {
+				unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer unlockCancel()
+				_, _ = conn.ExecContext(unlockCtx,
+					"SELECT pg_advisory_unlock(hashtext($1), hashtext($2))", source, id.String())
+				_ = conn.Close()
+			}()
+			return fn()
+		}
+		_ = conn.Close()
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for the reconciliation lock")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func (r *repository) UpdateMpesaTransaction(tx *MpesaTransaction) error {

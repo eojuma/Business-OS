@@ -881,25 +881,33 @@ func (s *service) InitiateB2C(ctx context.Context, businessID uuid.UUID, input B
 // mpesaCallbackB2CResult is the buffered-callback kind for B2C results.
 const mpesaCallbackB2CResult = "b2c_result"
 
+// errB2CResultNotReady means a buffered result still has no reservation to
+// apply to; the drain leaves it unprocessed instead of buffering it again.
+var errB2CResultNotReady = errors.New("b2c result reservation is not ready")
+
+// b2cResultPayload is the result body carried by a B2C callback.
+type b2cResultPayload struct {
+	ResultCode     *int   `json:"ResultCode"`
+	ResultDesc     string `json:"ResultDesc"`
+	ConversationID string `json:"ConversationID"`
+	TransactionID  string `json:"TransactionID"`
+}
+
 // HandleB2CResult processes the B2C callback from Safaricom.
 func (s *service) HandleB2CResult(signatureHeader string, body []byte) error {
 	if !s.validCallback(body, signatureHeader) {
 		return ErrInvalidSignature
 	}
-	return s.handleB2CResultBody(body)
+	return s.handleB2CResultBody(body, true)
 }
 
-// handleB2CResultBody applies an already-authenticated B2C result. A result that
-// arrives before its reservation exists is buffered durably; the initiation
-// path applies it once the conversation id is saved.
-func (s *service) handleB2CResultBody(body []byte) error {
+// handleB2CResultBody applies an already-authenticated B2C result. When
+// allowBuffer is true, a result that arrives before its reservation exists is
+// buffered durably and rechecked once; the drain passes false so a miss leaves
+// the event unprocessed instead of buffering it again.
+func (s *service) handleB2CResultBody(body []byte, allowBuffer bool) error {
 	var payload struct {
-		Result struct {
-			ResultCode     *int   `json:"ResultCode"`
-			ResultDesc     string `json:"ResultDesc"`
-			ConversationID string `json:"ConversationID"`
-			TransactionID  string `json:"TransactionID"`
-		} `json:"Result"`
+		Result b2cResultPayload `json:"Result"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return fmt.Errorf("decode b2c body: %w", err)
@@ -915,14 +923,30 @@ func (s *service) handleB2CResultBody(body []byte) error {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("lookup b2c conversation %s: %w", res.ConversationID, err)
 		}
+		if !allowBuffer {
+			return errB2CResultNotReady
+		}
 		// The initiation response may still be in flight. Buffer the result so
 		// acknowledging it does not lose the provider's outcome.
 		if bufferErr := s.repo.BufferMpesaCallback(mpesaCallbackB2CResult, res.ConversationID, body); bufferErr != nil {
 			return fmt.Errorf("buffer b2c result: %w", bufferErr)
 		}
-		return nil
+		// The reservation may have been saved between the miss and the insert.
+		// Recheck once and apply directly if it is now available.
+		tx, err = s.repo.GetMpesaTransactionByCheckoutRequestID(res.ConversationID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return fmt.Errorf("recheck b2c conversation %s: %w", res.ConversationID, err)
+		}
 	}
 
+	return s.applyB2CResult(tx, res, body)
+}
+
+// applyB2CResult applies an authenticated result to a known reservation.
+func (s *service) applyB2CResult(tx *MpesaTransaction, res b2cResultPayload, body []byte) error {
 	if tx.Status.IsTerminal() {
 		return nil
 	}
@@ -992,14 +1016,23 @@ func (s *service) applyBufferedB2CResult(conversationID string) {
 	if event == nil {
 		return
 	}
-	if err := s.handleB2CResultBody([]byte(event.Body)); err != nil {
-		// Leave it unprocessed so a later delivery or retry can apply it.
-		log.Printf("payments: apply buffered b2c result %s failed: %v", conversationID, err)
-		return
+	for attempt := 0; attempt < 3; attempt++ {
+		err = s.handleB2CResultBody([]byte(event.Body), false)
+		if err == nil {
+			if markErr := s.repo.MarkBufferedMpesaCallbackProcessed(event.ID); markErr != nil {
+				log.Printf("payments: mark buffered b2c result %s processed failed: %v", conversationID, markErr)
+			}
+			return
+		}
+		if errors.Is(err, errB2CResultNotReady) {
+			// The reservation still is not saved; leave the event for the next
+			// drain rather than buffering it again.
+			log.Printf("payments: buffered b2c result %s is not ready", conversationID)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	if err := s.repo.MarkBufferedMpesaCallbackProcessed(event.ID); err != nil {
-		log.Printf("payments: mark buffered b2c result %s processed failed: %v", conversationID, err)
-	}
+	log.Printf("payments: apply buffered b2c result %s failed: %v", conversationID, err)
 }
 
 // applyB2CPayout records the financial effect of a completed B2C payout. It

@@ -32,11 +32,17 @@ func RequireIPAllowlist(entries []string) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		// A trusted proxy may report an IPv4 address in IPv4-mapped IPv6 form.
-		// Compare the unmapped address so it matches an IPv4 prefix.
-		addr = addr.Unmap()
+		unmapped := addr.Unmap()
 		for _, prefix := range prefixes {
-			if prefix.Contains(addr) {
+			// Match IPv4 prefixes against the unmapped form. For IPv6 prefixes,
+			// also check the mapped form: a proxy may have reported an IPv4
+			// client in IPv4-mapped IPv6 form, but Gin normalizes ClientIP to
+			// dotted-quad, so the original form is no longer available.
+			if prefix.Contains(addr) || prefix.Contains(unmapped) {
+				c.Next()
+				return
+			}
+			if unmapped.Is4() && prefix.Contains(netip.AddrFrom16(unmapped.As16())) {
 				c.Next()
 				return
 			}

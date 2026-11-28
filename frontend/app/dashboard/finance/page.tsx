@@ -649,9 +649,14 @@ export default function FinancePage() {
           aria-labelledby="tab-mpesa"
           className="panel overflow-hidden"
         >
-          <div className="border-b border-border-subtle p-5">
-            <p className="eyebrow">Mobile Money</p>
-            <h2 className="mt-1 text-lg font-bold">M-Pesa Transactions</h2>
+          <div className="flex items-center justify-between border-b border-border-subtle p-5">
+            <div>
+              <p className="eyebrow">Mobile Money</p>
+              <h2 className="mt-1 text-lg font-bold">M-Pesa Transactions</h2>
+            </div>
+            <button className="btn-secondary py-1 text-xs" onClick={() => void loadData()}>
+              Refresh
+            </button>
           </div>
           {mpesaTxs.length === 0 ? (
             <p className="p-8 text-sm text-muted">No M-Pesa transactions found.</p>

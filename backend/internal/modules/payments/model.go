@@ -150,6 +150,20 @@ type ReviewQueueItem struct {
 	TransactionStatus string `json:"transaction_status"`
 }
 
+// MpesaCallbackEvent durably stores a provider callback that could not yet be
+// matched to a transaction, such as a B2C result that arrives before the
+// conversation id is saved. It is applied once the reservation appears.
+type MpesaCallbackEvent struct {
+	ID          uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	Kind        string     `gorm:"not null;index" json:"kind"`
+	ProviderRef string     `gorm:"not null;index" json:"provider_ref"`
+	Body        string     `gorm:"not null" json:"-"`
+	ProcessedAt *time.Time `json:"processed_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+func (MpesaCallbackEvent) TableName() string { return "mpesa_callback_events" }
+
 // Input DTOs
 type STKPushInput struct {
 	PhoneNumber      string `json:"phone_number" binding:"required"`

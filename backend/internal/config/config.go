@@ -382,12 +382,16 @@ func parseRedisURL(raw string) (host, port, password string) {
 
 // splitList splits a comma-separated env value into trimmed, non-empty items.
 func splitList(value string) []string {
+	// Distinguish an unset/empty setting (permissive) from a nonempty setting
+	// that contains only blanks (invalid). The allowlist middleware fails closed
+	// on a nonempty list with no usable entries.
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
 	parts := strings.Split(value, ",")
 	out := make([]string, 0, len(parts))
 	for _, part := range parts {
-		if trimmed := strings.TrimSpace(part); trimmed != "" {
-			out = append(out, trimmed)
-		}
+		out = append(out, strings.TrimSpace(part))
 	}
 	return out
 }

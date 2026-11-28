@@ -86,6 +86,17 @@ type Repository interface {
 	// covers it, serializing concurrent payouts on the supplier row.
 	CreateSupplierPayout(tx *MpesaTransaction) error
 	UpdateMpesaTransaction(tx *MpesaTransaction) error
+	// BufferMpesaCallback stores a provider callback that cannot yet be matched
+	// to a transaction so it can be applied when the reservation appears.
+	BufferMpesaCallback(kind, providerRef string, body []byte) error
+	// TakeBufferedMpesaCallback returns the oldest unprocessed buffered callback
+	// for the provider reference.
+	TakeBufferedMpesaCallback(kind, providerRef string) (*MpesaCallbackEvent, error)
+	// MarkBufferedMpesaCallbackProcessed marks a buffered callback as applied.
+	MarkBufferedMpesaCallbackProcessed(id uuid.UUID) error
+	// WithReconciliationLock serializes reconciliation attempts for one source
+	// row across processes, so an expired claim cannot let two reviewers post.
+	WithReconciliationLock(source string, id uuid.UUID, fn func() error) error
 	ListMpesaTransactions(businessID uuid.UUID, limit, offset int) ([]MpesaTransaction, int64, error)
 
 	CreateBankTransaction(tx *BankTransaction) error
@@ -154,6 +165,55 @@ func (r *repository) mpesaReceiptExists(tx *MpesaTransaction) bool {
 		return false
 	}
 	return count > 0
+}
+
+// BufferMpesaCallback stores a provider callback that cannot yet be matched to
+// a transaction.
+func (r *repository) BufferMpesaCallback(kind, providerRef string, body []byte) error {
+	return r.db.Create(&MpesaCallbackEvent{
+		Kind:        kind,
+		ProviderRef: providerRef,
+		Body:        string(body),
+	}).Error
+}
+
+// TakeBufferedMpesaCallback returns the oldest unprocessed callback for the
+// provider reference. It is not marked processed until the caller applies it,
+// so a failed application can be retried.
+func (r *repository) TakeBufferedMpesaCallback(kind, providerRef string) (*MpesaCallbackEvent, error) {
+	var event MpesaCallbackEvent
+	err := r.db.
+		Where("kind = ? AND provider_ref = ? AND processed_at IS NULL", kind, providerRef).
+		Order("created_at ASC").
+		First(&event).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &event, nil
+}
+
+// MarkBufferedMpesaCallbackProcessed records that a buffered callback was
+// applied to its transaction.
+func (r *repository) MarkBufferedMpesaCallbackProcessed(id uuid.UUID) error {
+	return r.db.Model(&MpesaCallbackEvent{}).
+		Where("id = ?", id).
+		Update("processed_at", time.Now()).Error
+}
+
+// WithReconciliationLock serializes reconciliation attempts for one source row
+// using a transaction-scoped advisory lock. The lock is held until fn returns,
+// so a claim that expires mid-flight cannot allow a second reviewer to start a
+// competing ledger write.
+func (r *repository) WithReconciliationLock(source string, id uuid.UUID, fn func() error) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", source, id.String()).Error; err != nil {
+			return err
+		}
+		return fn()
+	})
 }
 
 func (r *repository) UpdateMpesaTransaction(tx *MpesaTransaction) error {
@@ -419,19 +479,17 @@ func (r *repository) UpdateMpesaReconciliation(tx *MpesaTransaction) error {
 }
 
 // AdoptMpesaReconciliation writes the settlement for a late-completed payout
-// that was dismissed or is being dismissed by a reviewer. It is scoped to
-// Manual and Claiming: a callback that has already posted money must not leave
-// the row hidden, and taking over a claim here makes the reviewer's finalize
-// fail safely instead of overwriting a committed settlement.
+// that was dismissed before the result arrived. It is scoped to Manual rows so
+// it cannot clear a reviewer's live claim; a no-match callback that finds a
+// rejected claim leaves the row reviewable for the reviewer.
 func (r *repository) AdoptMpesaReconciliation(tx *MpesaTransaction) error {
 	return r.db.Model(&MpesaTransaction{}).
-		Where("id = ? AND reconciliation_status IN ?", tx.ID, []ReconciliationStatus{Manual, Claiming}).
+		Where("id = ? AND reconciliation_status = ?", tx.ID, Manual).
 		Updates(map[string]any{
-			colReconciliationStatus:  tx.ReconciliationStatus,
-			colReconciledEntityType:  nullableEntityType(tx.ReconciledEntityType),
-			colReconciledEntityID:    tx.ReconciledEntityID,
-			colReconciliationClaimID: nil,
-			colUpdatedAt:             time.Now(),
+			colReconciliationStatus: tx.ReconciliationStatus,
+			colReconciledEntityType: nullableEntityType(tx.ReconciledEntityType),
+			colReconciledEntityID:   tx.ReconciledEntityID,
+			colUpdatedAt:            time.Now(),
 		}).Error
 }
 

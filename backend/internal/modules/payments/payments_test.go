@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,6 +55,8 @@ type fakePaymentRepository struct {
 	custs             map[string]*customers.Customer
 	paymentNotes      []string
 	application       *fakeApplication
+	callbacks         []*MpesaCallbackEvent
+	findInvoiceErr    error
 	claimErr          error
 	deleteErr         error
 	releaseErr        error
@@ -88,6 +92,41 @@ func (f *fakePaymentRepository) DeleteMpesaTransaction(id uuid.UUID) error {
 	}
 	delete(f.mpesaTxs, id.String())
 	return nil
+}
+
+func (f *fakePaymentRepository) BufferMpesaCallback(kind, providerRef string, body []byte) error {
+	f.callbacks = append(f.callbacks, &MpesaCallbackEvent{
+		ID:          uuid.New(),
+		Kind:        kind,
+		ProviderRef: providerRef,
+		Body:        string(body),
+		CreatedAt:   time.Now(),
+	})
+	return nil
+}
+
+func (f *fakePaymentRepository) TakeBufferedMpesaCallback(kind, providerRef string) (*MpesaCallbackEvent, error) {
+	for _, event := range f.callbacks {
+		if event.Kind == kind && event.ProviderRef == providerRef && event.ProcessedAt == nil {
+			return event, nil
+		}
+	}
+	return nil, nil
+}
+
+func (f *fakePaymentRepository) MarkBufferedMpesaCallbackProcessed(id uuid.UUID) error {
+	for _, event := range f.callbacks {
+		if event.ID == id {
+			now := time.Now()
+			event.ProcessedAt = &now
+			return nil
+		}
+	}
+	return nil
+}
+
+func (f *fakePaymentRepository) WithReconciliationLock(source string, id uuid.UUID, fn func() error) error {
+	return fn()
 }
 
 func (f *fakePaymentRepository) ReleaseStaleReconciliationClaims(before time.Time) error {
@@ -318,13 +357,12 @@ func (f *fakePaymentRepository) AdoptMpesaReconciliation(tx *MpesaTransaction) e
 	if !ok {
 		return gorm.ErrRecordNotFound
 	}
-	if stored.ReconciliationStatus != Manual && stored.ReconciliationStatus != Claiming {
+	if stored.ReconciliationStatus != Manual {
 		return nil
 	}
 	stored.ReconciliationStatus = tx.ReconciliationStatus
 	stored.ReconciledEntityType = tx.ReconciledEntityType
 	stored.ReconciledEntityID = tx.ReconciledEntityID
-	stored.ReconciliationClaimID = nil
 	return nil
 }
 
@@ -461,6 +499,9 @@ func (f *fakePaymentRepository) ListReviewQueue(businessID uuid.UUID, source str
 }
 
 func (f *fakePaymentRepository) FindInvoiceByNumber(businessID uuid.UUID, invoiceNumber string) (*invoices.Invoice, error) {
+	if f.findInvoiceErr != nil {
+		return nil, f.findInvoiceErr
+	}
 	var matches []*invoices.Invoice
 	for _, inv := range f.invoices {
 		if (businessID == uuid.Nil || inv.BusinessID == businessID) && strings.EqualFold(inv.InvoiceNumber, invoiceNumber) {
@@ -2044,6 +2085,16 @@ func TestStatementImportRejectsCreditAndDebit(t *testing.T) {
 	if result.Imported != 1 {
 		t.Errorf("imported = %d, want 1", result.Imported)
 	}
+	if _, err := repo.GetBankTransactionByReference(businessID, "REF-BOTH"); err == nil {
+		t.Fatal("the ambiguous REF-BOTH row must not be imported")
+	}
+	stored, err := repo.GetBankTransactionByReference(businessID, "REF-OK")
+	if err != nil {
+		t.Fatalf("REF-OK was not imported: %v", err)
+	}
+	if stored.Amount != 10000 || stored.Type != BankInflow {
+		t.Fatalf("REF-OK = %d/%s, want 10000/inflow", stored.Amount, stored.Type)
+	}
 }
 
 // A B2C result without an explicit ResultCode must not complete the payout.
@@ -2660,6 +2711,30 @@ func TestReconciliationGuardsAgainstDatabase(t *testing.T) {
 	}
 	repo := &repository{db: scoped}
 
+	// The advisory lock must serialize concurrent reviewers for the same row.
+	var inside, maxInside int32
+	var wg sync.WaitGroup
+	lockID := uuid.New()
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = repo.WithReconciliationLock("bank", lockID, func() error {
+				n := atomic.AddInt32(&inside, 1)
+				if n > atomic.LoadInt32(&maxInside) {
+					atomic.StoreInt32(&maxInside, n)
+				}
+				time.Sleep(20 * time.Millisecond)
+				atomic.AddInt32(&inside, -1)
+				return nil
+			})
+		}()
+	}
+	wg.Wait()
+	if maxInside != 1 {
+		t.Fatalf("concurrent lock holders = %d, want 1", maxInside)
+	}
+
 	businessID := uuid.New()
 	entityID := uuid.New()
 	finalized := &MpesaTransaction{
@@ -2943,5 +3018,82 @@ func TestPayableRejectionReturnsExistingIdenticalDispatch(t *testing.T) {
 	}, NormalizePhone(PhoneNumberTestConst), &supplierID, defaultExpenseCategory)
 	if !errors.Is(err, ErrPayoutExceedsPayable) {
 		t.Fatalf("error = %v, want ErrPayoutExceedsPayable", err)
+	}
+}
+
+// An unmatched STK callback must not be assigned to a tenant by payer phone.
+func TestUnmatchedSTKCallbackRequiresBinding(t *testing.T) {
+	repo := newFakePaymentRepository()
+	cfg := &config.Config{MpesaCallbackSecret: "sec"}
+	svc := NewService(repo, nil, cfg, nil, nil, nil, nil)
+
+	body := []byte(`{"Body":{"stkCallback":{"CheckoutRequestID":"ws_CO_UNBOUND","ResultCode":0,"ResultDesc":"ok","CallbackMetadata":{"Item":[{"Name":"MpesaReceiptNumber","Value":"QK-UNBOUND-1"},{"Name":"Amount","Value":50.0},{"Name":"PhoneNumber","Value":"254712345678"}]}}}}`)
+	if err := svc.HandleSTKCallback(computeHMAC(cfg.MpesaCallbackSecret, body), body); err == nil {
+		t.Fatal("expected an unbound unmatched callback to be rejected")
+	}
+	if len(repo.mpesaTxs) != 0 {
+		t.Fatalf("rows = %d, want none without a business binding", len(repo.mpesaTxs))
+	}
+}
+
+// A C2B invoice lookup failure must not fall back to phone attribution.
+func TestC2BResolutionPropagatesLookupErrors(t *testing.T) {
+	repo := newFakePaymentRepository()
+	repo.findInvoiceErr = errors.New("database unavailable")
+	cfg := &config.Config{MpesaCallbackSecret: "sec"}
+	svc := NewService(repo, nil, cfg, nil, &mockCustomersService{}, nil, nil)
+
+	res, err := svc.HandleC2BValidation(DeriveCallbackToken("sec"), nil, C2BValidationRequest{
+		TransAmount:   "100.00",
+		BillRefNumber: "INV-AMBIGUOUS",
+		MSISDN:        "254712345678",
+	})
+	if err == nil {
+		t.Fatal("expected the lookup error to propagate")
+	}
+	if res.ResultCode == 0 {
+		t.Fatal("a lookup failure must not be accepted")
+	}
+	if len(repo.mpesaTxs) != 0 {
+		t.Fatal("a lookup failure must not create a transaction")
+	}
+}
+
+// A B2C result that arrives before its conversation id is saved is buffered and
+// applied when the payout reservation appears.
+func TestB2CResultBuffersBeforeReservation(t *testing.T) {
+	repo := newFakePaymentRepository()
+	cfg := &config.Config{MpesaCallbackSecret: "sec"}
+	finSvc := &mockFinanceService{}
+	client := &mockMpesaClient{
+		b2cResp: &DarajaB2CResponse{ConversationID: "CONV-EARLY", ResponseCode: "0"},
+	}
+	svc := NewService(repo, client, cfg, nil, nil, finSvc, nil)
+	businessID := uuid.New()
+
+	body := []byte(`{"Result":{"ResultCode":0,"ResultDesc":"ok","ConversationID":"CONV-EARLY","TransactionID":"B2C-EARLY-1"}}`)
+	if err := svc.HandleB2CResult(computeHMAC(cfg.MpesaCallbackSecret, body), body); err != nil {
+		t.Fatalf("early callback failed: %v", err)
+	}
+	if len(repo.callbacks) != 1 {
+		t.Fatalf("buffered callbacks = %d, want 1", len(repo.callbacks))
+	}
+
+	tx, err := svc.InitiateB2C(context.Background(), businessID, B2CPayoutInput{
+		PhoneNumber: PhoneNumberTestConst,
+		Amount:      10000,
+	})
+	if err != nil {
+		t.Fatalf("payout initiation failed: %v", err)
+	}
+	stored, _ := repo.GetMpesaTransactionByID(tx.ID, businessID)
+	if stored.Status != StatusCompleted {
+		t.Fatalf("status = %s, want completed from the buffered result", stored.Status)
+	}
+	if len(finSvc.expenses) != 1 {
+		t.Fatalf("expenses = %d, want 1", len(finSvc.expenses))
+	}
+	if repo.callbacks[0].ProcessedAt == nil {
+		t.Fatal("the buffered result was not marked processed")
 	}
 }

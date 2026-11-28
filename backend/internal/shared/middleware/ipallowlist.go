@@ -12,8 +12,8 @@ import (
 // RequireIPAllowlist restricts a route to the configured IPs/CIDRs. An empty
 // allowlist disables the check so deployments that have not configured it keep
 // working; the callback token and HMAC still apply. A nonempty allowlist that
-// contains an invalid entry fails closed instead of silently becoming
-// unrestricted.
+// contains an invalid entry, or only blank entries, fails closed instead of
+// silently becoming unrestricted.
 func RequireIPAllowlist(entries []string) gin.HandlerFunc {
 	prefixes, parseErr := parsePrefixes(entries)
 	return func(c *gin.Context) {
@@ -32,6 +32,9 @@ func RequireIPAllowlist(entries []string) gin.HandlerFunc {
 			c.Abort()
 			return
 		}
+		// A trusted proxy may report an IPv4 address in IPv4-mapped IPv6 form.
+		// Compare the unmapped address so it matches an IPv4 prefix.
+		addr = addr.Unmap()
 		for _, prefix := range prefixes {
 			if prefix.Contains(addr) {
 				c.Next()
@@ -45,14 +48,16 @@ func RequireIPAllowlist(entries []string) gin.HandlerFunc {
 
 func parsePrefixes(entries []string) ([]netip.Prefix, error) {
 	prefixes := make([]netip.Prefix, 0, len(entries))
+	nonBlank := 0
 	for _, entry := range entries {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
 		}
+		nonBlank++
 		if !strings.Contains(entry, "/") {
 			if addr, err := netip.ParseAddr(entry); err == nil {
-				prefixes = append(prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+				prefixes = append(prefixes, normalizePrefix(netip.PrefixFrom(addr, addr.BitLen())))
 				continue
 			}
 			return nil, fmt.Errorf("invalid IP allowlist entry %q", entry)
@@ -61,7 +66,29 @@ func parsePrefixes(entries []string) ([]netip.Prefix, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid IP allowlist entry %q: %w", entry, err)
 		}
-		prefixes = append(prefixes, prefix)
+		prefixes = append(prefixes, normalizePrefix(prefix))
+	}
+	// A nonempty configuration that yields no addresses must not disable the
+	// restriction; only an explicitly empty configuration is permissive.
+	if len(entries) > 0 && nonBlank == 0 {
+		return nil, fmt.Errorf("IP allowlist contains no addresses")
 	}
 	return prefixes, nil
+}
+
+// normalizePrefix converts an IPv4-mapped IPv6 prefix to its IPv4 equivalent so
+// it can match an unmapped client address (and vice versa).
+func normalizePrefix(prefix netip.Prefix) netip.Prefix {
+	addr := prefix.Addr()
+	if !addr.Is4In6() {
+		return prefix
+	}
+	bits := prefix.Bits() - 96
+	if bits < 0 {
+		bits = 0
+	}
+	if bits > 32 {
+		bits = 32
+	}
+	return netip.PrefixFrom(addr.Unmap(), bits)
 }

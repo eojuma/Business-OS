@@ -550,9 +550,16 @@ func (s *service) preserveUnmatchedSTKCallback(cb DarajaSTKCallbackBody, body []
 	if existing, err := s.repo.GetMpesaTransactionByReceipt(receipt); err == nil && existing != nil {
 		return nil
 	}
-	businessID := s.resolveC2BBusiness("", phone)
-	if businessID == uuid.Nil {
-		return fmt.Errorf("unmatched stk callback %s cannot be attributed to a business", cb.CheckoutRequestID)
+	// The callback has no account reference, and the payer's phone does not
+	// identify the business that initiated the charge. Only the configured
+	// Daraja binding can establish ownership; without it, keep the receipt out
+	// of a tenant's ledger rather than guessing.
+	if s.cfg == nil || strings.TrimSpace(s.cfg.MpesaBusinessID) == "" {
+		return fmt.Errorf("unmatched stk callback %s has no configured business binding", cb.CheckoutRequestID)
+	}
+	businessID, err := uuid.Parse(s.cfg.MpesaBusinessID)
+	if err != nil || businessID == uuid.Nil {
+		return fmt.Errorf("unmatched stk callback %s has an invalid business binding", cb.CheckoutRequestID)
 	}
 	tx := &MpesaTransaction{
 		BusinessID:           businessID,
@@ -571,11 +578,9 @@ func (s *service) preserveUnmatchedSTKCallback(cb DarajaSTKCallbackBody, body []
 		}
 		return fmt.Errorf("preserve unmatched stk callback: %w", err)
 	}
-	if err := s.autoReconcileMpesa(tx); err != nil {
-		log.Printf("payments: unmatched stk reconciliation for %s failed: %v", tx.ID, err)
-		return nil
-	}
-	return s.repo.UpdateMpesaReconciliation(tx)
+	// Leave it unmatched: without the original invoice reference, posting would
+	// be a guess. It stays in the review queue for an operator to allocate.
+	return nil
 }
 
 // HandleC2BValidation validates incoming C2B payment before acceptance.
@@ -596,7 +601,11 @@ func (s *service) HandleC2BValidation(signatureHeader string, body []byte, req C
 	if billRef == "" {
 		billRef = strings.TrimSpace(req.InvoiceNumber)
 	}
-	if s.resolveC2BBusiness(billRef, NormalizePhone(req.MSISDN)) == uuid.Nil {
+	businessID, resolveErr := s.resolveC2BBusiness(billRef, NormalizePhone(req.MSISDN))
+	if resolveErr != nil {
+		return C2BValidationResponse{ResultCode: 1, ResultDesc: "Temporarily unable to validate account"}, resolveErr
+	}
+	if businessID == uuid.Nil {
 		return C2BValidationResponse{ResultCode: 1, ResultDesc: "Unknown account"}, nil
 	}
 
@@ -634,7 +643,11 @@ func (s *service) HandleC2BConfirmation(signatureHeader string, body []byte, req
 	// the business must be resolved from the payment details (or the configured
 	// deployment business) rather than from request context.
 	if businessID == uuid.Nil {
-		businessID = s.resolveC2BBusiness(billRef, phone)
+		var resolveErr error
+		businessID, resolveErr = s.resolveC2BBusiness(billRef, phone)
+		if resolveErr != nil {
+			return C2BConfirmationResponse{ResultCode: 1, ResultDesc: "Could not resolve business"}, resolveErr
+		}
 	}
 	if businessID == uuid.Nil {
 		return C2BConfirmationResponse{ResultCode: 1, ResultDesc: "Could not resolve business"}, errors.New("resolve business for c2b confirmation")
@@ -842,6 +855,7 @@ func (s *service) InitiateB2C(ctx context.Context, businessID uuid.UUID, input B
 			if saveErr := s.repo.UpdateMpesaTransaction(tx); saveErr != nil {
 				log.Printf("payments: save b2c failure for %s failed: %v", tx.ID, saveErr)
 			}
+			s.applyBufferedB2CResult(resp.ConversationID)
 		}
 		return nil, fmt.Errorf("initiate b2c: %w", err)
 	}
@@ -854,16 +868,31 @@ func (s *service) InitiateB2C(ctx context.Context, businessID uuid.UUID, input B
 	if err := s.repo.UpdateMpesaTransaction(tx); err != nil {
 		return nil, fmt.Errorf("save transaction: %w", err)
 	}
+	// A result may have arrived before the conversation id was saved; apply it
+	// now that the payout can be matched.
+	s.applyBufferedB2CResult(resp.ConversationID)
+	if updated, lookupErr := s.repo.GetMpesaTransactionByID(tx.ID, businessID); lookupErr == nil {
+		tx = updated
+	}
 
 	return tx, nil
 }
+
+// mpesaCallbackB2CResult is the buffered-callback kind for B2C results.
+const mpesaCallbackB2CResult = "b2c_result"
 
 // HandleB2CResult processes the B2C callback from Safaricom.
 func (s *service) HandleB2CResult(signatureHeader string, body []byte) error {
 	if !s.validCallback(body, signatureHeader) {
 		return ErrInvalidSignature
 	}
+	return s.handleB2CResultBody(body)
+}
 
+// handleB2CResultBody applies an already-authenticated B2C result. A result that
+// arrives before its reservation exists is buffered durably; the initiation
+// path applies it once the conversation id is saved.
+func (s *service) handleB2CResultBody(body []byte) error {
 	var payload struct {
 		Result struct {
 			ResultCode     *int   `json:"ResultCode"`
@@ -883,7 +912,15 @@ func (s *service) HandleB2CResult(signatureHeader string, body []byte) error {
 	}
 	tx, err := s.repo.GetMpesaTransactionByCheckoutRequestID(res.ConversationID)
 	if err != nil {
-		return fmt.Errorf("transaction not found for conversation %s: %w", res.ConversationID, err)
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("lookup b2c conversation %s: %w", res.ConversationID, err)
+		}
+		// The initiation response may still be in flight. Buffer the result so
+		// acknowledging it does not lose the provider's outcome.
+		if bufferErr := s.repo.BufferMpesaCallback(mpesaCallbackB2CResult, res.ConversationID, body); bufferErr != nil {
+			return fmt.Errorf("buffer b2c result: %w", bufferErr)
+		}
+		return nil
 	}
 
 	if tx.Status.IsTerminal() {
@@ -939,6 +976,30 @@ func (s *service) HandleB2CResult(signatureHeader string, body []byte) error {
 		return err
 	}
 	return s.repo.UpdateMpesaReconciliation(tx)
+}
+
+// applyBufferedB2CResult drains a result stored before its conversation id was
+// saved. The buffered body was authenticated when it was received.
+func (s *service) applyBufferedB2CResult(conversationID string) {
+	if conversationID == "" {
+		return
+	}
+	event, err := s.repo.TakeBufferedMpesaCallback(mpesaCallbackB2CResult, conversationID)
+	if err != nil {
+		log.Printf("payments: take buffered b2c result %s failed: %v", conversationID, err)
+		return
+	}
+	if event == nil {
+		return
+	}
+	if err := s.handleB2CResultBody([]byte(event.Body)); err != nil {
+		// Leave it unprocessed so a later delivery or retry can apply it.
+		log.Printf("payments: apply buffered b2c result %s failed: %v", conversationID, err)
+		return
+	}
+	if err := s.repo.MarkBufferedMpesaCallbackProcessed(event.ID); err != nil {
+		log.Printf("payments: mark buffered b2c result %s processed failed: %v", conversationID, err)
+	}
 }
 
 // applyB2CPayout records the financial effect of a completed B2C payout. It
@@ -1185,25 +1246,36 @@ func formatPhoneValue(v any) string {
 // configured MPESA_BUSINESS_ID owns the deployment-wide Daraja account, so it
 // wins over any reference that happens to match another tenant's invoice.
 // Without a binding, fall back to an invoice matched by BillRefNumber and then
-// to a customer matched by phone. A nil result means the payment cannot be
+// to a customer matched by phone. A lookup error is returned so callers do not
+// silently switch attribution paths; a nil business means the payment cannot be
 // attributed and must be rejected.
-func (s *service) resolveC2BBusiness(billRef, phone string) uuid.UUID {
-	if s.cfg != nil && s.cfg.MpesaBusinessID != "" {
-		if id, err := uuid.Parse(s.cfg.MpesaBusinessID); err == nil {
-			return id
+func (s *service) resolveC2BBusiness(billRef, phone string) (uuid.UUID, error) {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.MpesaBusinessID) != "" {
+		id, err := uuid.Parse(s.cfg.MpesaBusinessID)
+		if err != nil || id == uuid.Nil {
+			return uuid.Nil, fmt.Errorf("invalid MPESA_BUSINESS_ID binding")
 		}
+		return id, nil
 	}
 	if billRef != "" {
-		if inv, err := s.repo.FindInvoiceByNumber(uuid.Nil, billRef); err == nil && inv != nil {
-			return inv.BusinessID
+		inv, err := s.repo.FindInvoiceByNumber(uuid.Nil, billRef)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return uuid.Nil, fmt.Errorf("resolve invoice %s: %w", billRef, err)
+		}
+		if inv != nil {
+			return inv.BusinessID, nil
 		}
 	}
 	if phone != "" {
-		if cust, err := s.repo.FindCustomerByPhone(uuid.Nil, phone); err == nil && cust != nil {
-			return cust.BusinessID
+		cust, err := s.repo.FindCustomerByPhone(uuid.Nil, phone)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return uuid.Nil, fmt.Errorf("resolve customer for %s: %w", phone, err)
+		}
+		if cust != nil {
+			return cust.BusinessID, nil
 		}
 	}
-	return uuid.Nil
+	return uuid.Nil, nil
 }
 
 func (s *service) invoicePaymentExists(invoiceID, businessID uuid.UUID, marker string) (bool, error) {
@@ -1866,7 +1938,16 @@ const reconciliationClaimTTL = 5 * time.Minute
 
 // ReconcileReviewItem manually settles an unmatched transaction. Inflows may
 // only settle invoices or customer credit; outflows may only record an expense.
-func (s *service) ReconcileReviewItem(businessID uuid.UUID, itemID uuid.UUID, input ReconcileInput) (err error) {
+func (s *service) ReconcileReviewItem(businessID uuid.UUID, itemID uuid.UUID, input ReconcileInput) error {
+	return s.repo.WithReconciliationLock(input.Source, itemID, func() error {
+		return s.reconcileReviewItemLocked(businessID, itemID, input)
+	})
+}
+
+// reconcileReviewItemLocked runs the settlement under the source-row lock. The
+// lock and the claim CAS together ensure an expired claim cannot let a second
+// reviewer post a competing ledger entry.
+func (s *service) reconcileReviewItemLocked(businessID uuid.UUID, itemID uuid.UUID, input ReconcileInput) (err error) {
 	ctx, err := s.loadReviewReconcileContext(businessID, itemID, input)
 	if err != nil {
 		return err

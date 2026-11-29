@@ -1352,6 +1352,25 @@ func (s *service) invoicePaymentExists(invoiceID, businessID uuid.UUID, marker s
 	return false, nil
 }
 
+// invoiceNoteExists reports whether this invoice already carries the exact
+// payment note. Recovery passes a complete note rather than a marker, so the
+// marker delimiter rule must not apply.
+func (s *service) invoiceNoteExists(invoiceID, businessID uuid.UUID, note string) (bool, error) {
+	if s.invoicesSvc == nil {
+		return false, errors.New("invoice service not configured")
+	}
+	payments, err := s.invoicesSvc.ListPayments(invoiceID, businessID)
+	if err != nil {
+		return false, fmt.Errorf("list invoice payments: %w", err)
+	}
+	for _, payment := range payments {
+		if payment.Note == note {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *service) customerPaymentExists(customerID, businessID uuid.UUID, marker string) (bool, error) {
 	if s.customersSvc == nil {
 		return false, errors.New("customer service not configured")
@@ -1609,7 +1628,7 @@ func (s *service) matchBankTransaction(tx *BankTransaction, canPostExpenses bool
 						return
 					}
 					// Recover payment if already committed before read failure
-					if exists, chkErr := s.invoicePaymentExists(inv.ID, tx.BusinessID, note); chkErr == nil && exists {
+					if exists, chkErr := s.invoiceNoteExists(inv.ID, tx.BusinessID, note); chkErr == nil && exists {
 						tx.ReconciliationStatus = Reconciled
 						tx.ReconciledEntityType = EntityInvoice
 						tx.ReconciledEntityID = &inv.ID
@@ -1621,6 +1640,12 @@ func (s *service) matchBankTransaction(tx *BankTransaction, canPostExpenses bool
 						return
 					}
 				}
+			} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				// A failed lookup must not fall through to the next candidate: a
+				// description token could match a different invoice and post the
+				// transfer against the wrong one.
+				tx.ReconciliationStatus = Unmatched
+				return
 			}
 		}
 	} else if tx.Type == BankOutflow && s.financeSvc != nil && canPostExpenses {
@@ -1825,13 +1850,50 @@ func parseStatementAmount(row []string, idx int) (int64, bool) {
 	return v, true
 }
 
+// stripThousandSeparators removes commas only when they group the integer part
+// in threes ("1,234.50"). A misplaced separator such as "12,34.00" is rejected
+// instead of being flattened to 1234.00, which would import a different amount
+// than the statement shows.
+func stripThousandSeparators(s string) (string, error) {
+	if !strings.Contains(s, ",") {
+		return s, nil
+	}
+	intPart, rest := s, ""
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		intPart, rest = s[:i], s[i:]
+	}
+	sign := ""
+	if strings.HasPrefix(intPart, "-") || strings.HasPrefix(intPart, "+") {
+		sign, intPart = intPart[:1], intPart[1:]
+	}
+	groups := strings.Split(intPart, ",")
+	if len(groups) == 0 || len(groups[0]) < 1 || len(groups[0]) > 3 {
+		return "", errors.New("invalid digit grouping in amount")
+	}
+	for i, group := range groups {
+		if i > 0 && len(group) != 3 {
+			return "", errors.New("invalid digit grouping in amount")
+		}
+		for _, ch := range group {
+			if ch < '0' || ch > '9' {
+				return "", errors.New("invalid digit grouping in amount")
+			}
+		}
+	}
+	return sign + strings.Join(groups, "") + rest, nil
+}
+
+// parseMoneyString parses a decimal amount string into integer cents.
 func parseMoneyString(s string) (int64, error) {
-	s = strings.ReplaceAll(s, ",", "")
 	s = strings.ReplaceAll(s, "KSh", "")
 	s = strings.ReplaceAll(s, "KES", "")
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return 0, errors.New("empty amount")
+	}
+	s, err := stripThousandSeparators(s)
+	if err != nil {
+		return 0, err
 	}
 
 	negative := false

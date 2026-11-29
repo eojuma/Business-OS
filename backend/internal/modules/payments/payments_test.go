@@ -445,7 +445,10 @@ func (f *fakePaymentRepository) GetBankTransactionByID(id, businessID uuid.UUID)
 	if !ok || tx.BusinessID != businessID {
 		return nil, gorm.ErrRecordNotFound
 	}
-	return tx, nil
+	// Return a copy so a caller mutating the row cannot make a persistence test
+	// pass without the write actually happening.
+	copied := *tx
+	return &copied, nil
 }
 
 func (f *fakePaymentRepository) GetBankTransactionByReference(businessID uuid.UUID, ref string) (*BankTransaction, error) {
@@ -2726,8 +2729,13 @@ func TestReconciliationGuardsAgainstDatabase(t *testing.T) {
 			errCh <- repo.WithReconciliationLock("bank", lockID, func() error {
 				atomic.AddInt32(&ran, 1)
 				n := atomic.AddInt32(&inside, 1)
-				if n > atomic.LoadInt32(&maxInside) {
-					atomic.StoreInt32(&maxInside, n)
+				// A load-then-store pair is not monotonic: a racing closure can
+				// read the old peak and write over a larger one.
+				for {
+					peak := atomic.LoadInt32(&maxInside)
+					if n <= peak || atomic.CompareAndSwapInt32(&maxInside, peak, n) {
+						break
+					}
 				}
 				time.Sleep(20 * time.Millisecond)
 				atomic.AddInt32(&inside, -1)
@@ -3131,5 +3139,76 @@ func TestB2CResultBuffersBeforeReservation(t *testing.T) {
 	}
 	if repo.callbacks[0].ProcessedAt == nil {
 		t.Fatal("the buffered result was not marked processed")
+	}
+}
+
+// A thousands separator must only be accepted where it actually groups digits.
+// "12,34.00" must not be flattened to 1234.00 and imported as a different amount.
+func TestParseMoneyStringRejectsMisplacedSeparators(t *testing.T) {
+	if v, err := parseMoneyString("1,234.50"); err != nil || v != 123450 {
+		t.Fatalf("parse 1,234.50 = %v, %v; want 123450", v, err)
+	}
+	if v, err := parseMoneyString("1,234,567"); err != nil || v != 123456700 {
+		t.Fatalf("parse 1,234,567 = %v, %v; want 123456700", v, err)
+	}
+	for _, bad := range []string{"12,34.00", "1,23,456.00", "1234,567", "1,2345", ",123"} {
+		if v, err := parseMoneyString(bad); err == nil {
+			t.Fatalf("parse %q = %v, want an error", bad, v)
+		}
+	}
+}
+
+// A failed invoice lookup must stop automatic bank matching instead of trying
+// the next candidate and posting against a different invoice.
+func TestBankAutoMatchStopsOnLookupError(t *testing.T) {
+	repo := newFakePaymentRepository()
+	repo.findInvoiceErr = errors.New("database unavailable")
+	businessID := uuid.New()
+	invSvc := &mockInvoicesService{}
+	concrete, ok := NewService(repo, nil, &config.Config{}, invSvc, nil, nil, nil).(*service)
+	if !ok {
+		t.Fatal("NewService did not return the concrete service")
+	}
+	svc := concrete
+
+	tx := &BankTransaction{
+		ID:          uuid.New(),
+		BusinessID:  businessID,
+		Type:        BankInflow,
+		Amount:      10000,
+		Reference:   "INV-A",
+		Description: "payment INV-B",
+		BankName:    "TestBank",
+	}
+	svc.matchBankTransaction(tx, false)
+	if tx.ReconciliationStatus != Unmatched {
+		t.Fatalf("status = %s, want unmatched after a failed lookup", tx.ReconciliationStatus)
+	}
+	if invSvc.paidInvoiceID != uuid.Nil {
+		t.Fatalf("posted against invoice %s despite the failed lookup", invSvc.paidInvoiceID)
+	}
+}
+
+// Recovery after a failed invoice read must match the exact note; the marker
+// delimiter rule does not apply to a complete note.
+func TestInvoiceNoteRecoveryUsesExactNote(t *testing.T) {
+	businessID := uuid.New()
+	invoiceID := uuid.New()
+	note := "Bank tx 1111 invoice payment: Bank transfer REF (TestBank)"
+	invSvc := &mockInvoicesService{payments: []invoices.InvoicePayment{{
+		ID: uuid.New(), BusinessID: businessID, InvoiceID: invoiceID, Amount: 10000, Note: note,
+	}}}
+	concrete, ok := NewService(newFakePaymentRepository(), nil, &config.Config{}, invSvc, nil, nil, nil).(*service)
+	if !ok {
+		t.Fatal("NewService did not return the concrete service")
+	}
+	svc := concrete
+
+	ok, err := svc.invoiceNoteExists(invoiceID, businessID, note)
+	if err != nil || !ok {
+		t.Fatalf("invoiceNoteExists = %v, %v; want true", ok, err)
+	}
+	if ok, err := svc.invoicePaymentExists(invoiceID, businessID, note); err != nil || ok {
+		t.Fatalf("marker lookup on a full note = %v, %v; want false", ok, err)
 	}
 }

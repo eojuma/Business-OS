@@ -119,6 +119,7 @@ export default function InvoiceDetailPage() {
       setPaymentError("Enter a valid payment amount");
       return;
     }
+    const generation = invoiceGeneration.current;
     setSubmitting(true);
     setPaymentError("");
     try {
@@ -126,6 +127,12 @@ export default function InvoiceDetailPage() {
         amount: cents,
         note,
       });
+      // A newer snapshot may have applied while this request was in flight (for
+      // example a settled STK payment applied by the poll). Do not overwrite it
+      // with the older balance from this response.
+      if (generation !== invoiceGeneration.current) {
+        return;
+      }
       const next = res.data.data as Invoice;
       invoiceGeneration.current += 1;
       setInvoice(next);

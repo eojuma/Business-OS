@@ -63,7 +63,11 @@ func parsePrefixes(entries []string) ([]netip.Prefix, error) {
 		nonBlank++
 		if !strings.Contains(entry, "/") {
 			if addr, err := netip.ParseAddr(entry); err == nil {
-				prefixes = append(prefixes, normalizePrefix(netip.PrefixFrom(addr, addr.BitLen())))
+				prefix, normErr := normalizePrefix(netip.PrefixFrom(addr, addr.BitLen()))
+				if normErr != nil {
+					return nil, normErr
+				}
+				prefixes = append(prefixes, prefix)
 				continue
 			}
 			return nil, fmt.Errorf("invalid IP allowlist entry %q", entry)
@@ -72,7 +76,11 @@ func parsePrefixes(entries []string) ([]netip.Prefix, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid IP allowlist entry %q: %w", entry, err)
 		}
-		prefixes = append(prefixes, normalizePrefix(prefix))
+		normalized, normErr := normalizePrefix(prefix)
+		if normErr != nil {
+			return nil, normErr
+		}
+		prefixes = append(prefixes, normalized)
 	}
 	// A nonempty configuration that yields no addresses must not disable the
 	// restriction; only an explicitly empty configuration is permissive.
@@ -84,17 +92,19 @@ func parsePrefixes(entries []string) ([]netip.Prefix, error) {
 
 // normalizePrefix converts an IPv4-mapped IPv6 prefix to its IPv4 equivalent so
 // it can match an unmapped client address (and vice versa).
-func normalizePrefix(prefix netip.Prefix) netip.Prefix {
+//
+// An IPv4-mapped prefix shorter than /96 has no IPv4 equivalent: rebasing it
+// would widen it to a range the operator did not configure (a mapped /95 would
+// become IPv4 /0 and allow every IPv4 source). Such entries are rejected rather
+// than clamped.
+func normalizePrefix(prefix netip.Prefix) (netip.Prefix, error) {
 	addr := prefix.Addr()
 	if !addr.Is4In6() {
-		return prefix
+		return prefix, nil
 	}
-	bits := prefix.Bits() - 96
-	if bits < 0 {
-		bits = 0
+	if prefix.Bits() < 96 {
+		return netip.Prefix{}, fmt.Errorf(
+			"invalid IP allowlist entry %q: IPv4-mapped prefix must be at least /96", prefix)
 	}
-	if bits > 32 {
-		bits = 32
-	}
-	return netip.PrefixFrom(addr.Unmap(), bits)
+	return netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96), nil
 }

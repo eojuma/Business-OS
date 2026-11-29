@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { PageHeader, StatCard, formatMoney } from "@/components/app-shell";
 import { bankTransferMessage } from "@/lib/payments";
@@ -79,6 +79,13 @@ type ReviewItem = {
 
 type TabType = "overview" | "mpesa" | "bank" | "review";
 
+const TAB_LABELS: Record<TabType, string> = {
+  overview: "Overview & Expenses",
+  mpesa: "M-Pesa Payments",
+  bank: "Bank Transfers",
+  review: "Review Queue",
+};
+
 /** Convert a decimal-string amount to integer cents without floating-point rounding. */
 function parseCents(input: string): number {
   // Reject trailing garbage such as "12abc" instead of silently truncating it.
@@ -91,8 +98,14 @@ function parseCents(input: string): number {
 
 export default function FinancePage() {
   const { can } = usePermissions();
-  const canView = can(PERMISSIONS.financeRead);
-  const canManage = can(PERMISSIONS.financeManage);
+  // Finance (summary and expenses) and payments are separate grants: a cashier
+  // holds payments:read/manage without finance:read/manage and must still be
+  // able to use the payment tabs.
+  const canFinanceView = can(PERMISSIONS.financeRead);
+  const canFinanceManage = can(PERMISSIONS.financeManage);
+  const canPaymentView = can(PERMISSIONS.paymentRead);
+  const canPaymentManage = can(PERMISSIONS.paymentManage);
+  const canView = canFinanceView || canPaymentView;
 
   const [activeTab, setActiveTab] = useState<TabType>("overview");
   const [d, setD] = useState<Summary | null>(null);
@@ -119,6 +132,23 @@ export default function FinancePage() {
   // modal.
   const submissionToken = useRef(0);
 
+  // Only tabs the role can actually use. The overview tab is finance-gated;
+  // the payment tabs are payment-gated.
+  const visibleTabs = useMemo<TabType[]>(() => {
+    const tabs: TabType[] = [];
+    if (canFinanceView) tabs.push("overview");
+    if (canPaymentView) tabs.push("mpesa", "bank", "review");
+    return tabs;
+  }, [canFinanceView, canPaymentView]);
+
+  // Selecting an unauthorized tab (for example before the role resolves) must
+  // not leave the page on a panel the user cannot load.
+  useEffect(() => {
+    if (visibleTabs.length === 0 || visibleTabs.includes(activeTab)) return;
+    activeTabRef.current = visibleTabs[0];
+    setActiveTab(visibleTabs[0]);
+  }, [visibleTabs, activeTab]);
+
   /** Point the reload helper at the new tab before React renders it. */
   function selectTab(tab: TabType) {
     activeTabRef.current = tab;
@@ -127,7 +157,7 @@ export default function FinancePage() {
 
   /** Move between same-route tabs with the keyboard. */
   function onTabKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
-    const order: TabType[] = ["overview", "mpesa", "bank", "review"];
+    const order: TabType[] = visibleTabs.length > 0 ? visibleTabs : ["overview"];
     const idx = order.indexOf(activeTab);
     let next = -1;
     if (e.key === "ArrowRight") next = (idx + 1) % order.length;
@@ -154,6 +184,9 @@ export default function FinancePage() {
   const [stkPhone, setStkPhone] = useState("");
   const [stkAmount, setStkAmount] = useState("");
   const [stkRef, setStkRef] = useState("");
+  // A second STK submit while one is in flight would replace the submission
+  // token, so the first success could no longer close the modal or refresh.
+  const [stkSubmitting, setStkSubmitting] = useState(false);
 
   // Bank manual modal
   const [showBankManualModal, setShowBankManualModal] = useState(false);
@@ -232,12 +265,12 @@ export default function FinancePage() {
     }
     try {
       await api.post("/finance/expenses", { category, description, amount: cents });
+      await loadData();
       if (token !== submissionToken.current) return;
       setAmount("");
       setDescription("");
       setShowExpenseForm(false);
       setMessage(`Expense recorded successfully for ${formatMoney(cents)}.`);
-      await loadData();
     } catch (e: any) {
       if (token !== submissionToken.current) return;
       setModalError(e.response?.data?.error || "Failed to save expense");
@@ -247,6 +280,9 @@ export default function FinancePage() {
   /** Send M-Pesa STK push */
   async function submitSTK(e: React.FormEvent) {
     e.preventDefault();
+    // Ignore a second submit while the first prompt is in flight: replacing the
+    // token here would strand the first response.
+    if (stkSubmitting) return;
     const token = ++submissionToken.current;
     setModalError("");
     const cents = parseCents(stkAmount);
@@ -258,6 +294,7 @@ export default function FinancePage() {
       setModalError("M-Pesa accepts whole shillings only");
       return;
     }
+    setStkSubmitting(true);
     try {
       const reference = stkRef.trim() || "BusinessOS";
       const signature = `${stkPhone}|${cents}|${reference}`;
@@ -275,18 +312,21 @@ export default function FinancePage() {
         transaction_desc: "Direct M-Pesa Payment",
         idempotency_key: stkKeyRef.current.key,
       });
-      if (token !== submissionToken.current) return;
       // A new attempt after a successful initiation gets a fresh key.
       stkKeyRef.current = { signature: "", key: "" };
+      // Refresh even if the modal was cancelled: the prompt was still sent.
+      await loadData();
+      if (token !== submissionToken.current) return;
       setShowSTKModal(false);
       setStkPhone("");
       setStkAmount("");
       setStkRef("");
       setMessage(`STK push for ${formatMoney(cents)} initiated! The customer will be prompted on their phone.`);
-      await loadData();
     } catch (e: any) {
       if (token !== submissionToken.current) return;
       setModalError(e.response?.data?.error || "Failed to initiate STK push");
+    } finally {
+      setStkSubmitting(false);
     }
   }
 
@@ -309,15 +349,17 @@ export default function FinancePage() {
         description: bankDesc,
         settlement_intent: bankType === "outflow" ? bankIntent : "",
       });
+      const tx = res.data.data as BankTx;
+      // The transfer is saved even if the modal was cancelled, so refresh the
+      // active tab regardless of the submission token.
+      await loadData();
       if (token !== submissionToken.current) return;
       setShowBankManualModal(false);
       setBankRef("");
       setBankAmount("");
       setBankDesc("");
       setBankIntent("unassigned");
-      const tx = res.data.data as BankTx;
       setMessage(bankTransferMessage(tx.amount, tx.reconciliation_status));
-      await loadData();
     } catch (e: any) {
       if (token !== submissionToken.current) return;
       setModalError(e.response?.data?.error || "Failed to record bank transfer");
@@ -339,12 +381,15 @@ export default function FinancePage() {
       const res = await api.post("/payments/bank/statement", formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      if (token !== submissionToken.current) return;
-      setShowStatementModal(false);
-      setStatementFile(null);
       const r = res.data.data;
       const rejected = Number(r.invalid_rows) || 0;
       const total = Number(r.total_rows) || 0;
+      // Rows were inserted even if the modal was cancelled, so refresh before
+      // the token check.
+      await loadData();
+      if (token !== submissionToken.current) return;
+      setShowStatementModal(false);
+      setStatementFile(null);
       setMessage(
         `Statement imported: ${r.imported} of ${total} row(s) added (${r.reconciled} auto-reconciled, ${r.unmatched} unmatched), ${r.skipped_duplicates} duplicate(s) skipped, ${rejected} rejected.`,
       );
@@ -353,7 +398,6 @@ export default function FinancePage() {
           ? `${rejected} row(s) were rejected. Correct them and upload the statement again.`
           : "",
       );
-      await loadData();
     } catch (e: any) {
       if (token !== submissionToken.current) return;
       setModalError(e.response?.data?.error || "Failed to import bank statement");
@@ -391,15 +435,16 @@ export default function FinancePage() {
         expense_category: recExpenseCategory,
         note: recNote,
       });
-      if (token !== submissionToken.current) return;
-      setReconcileTarget(null);
       const label = recType === "invoice" ? "invoice settlement" :
                     recType === "customer_credit" ? "customer credit" :
                     recType === "expense" ? "operating expense" :
                     recType === "supplier_payment" ? "supplier payment" :
                     "manual resolution";
-      setMessage(`Transaction successfully reconciled as ${label}.`);
+      // The settlement is committed even if the modal was cancelled.
       await loadData();
+      if (token !== submissionToken.current) return;
+      setReconcileTarget(null);
+      setMessage(`Transaction successfully reconciled as ${label}.`);
     } catch (e: any) {
       if (token !== submissionToken.current) return;
       setModalError(e.response?.data?.error || "Failed to reconcile transaction");
@@ -407,7 +452,7 @@ export default function FinancePage() {
   }
 
   if (!canView) {
-    return <div className="panel p-6 text-sm text-muted">Your role does not have access to finance.</div>;
+    return <div className="panel p-6 text-sm text-muted">Your role does not have access to finance or payments.</div>;
   }
 
   const x = d || {
@@ -427,19 +472,20 @@ export default function FinancePage() {
         title="Finance & Payments"
         description="M-Pesa STK, C2B/B2C, bank statement reconciliation and operating expenses."
         action={
-          canManage ? (
+          (activeTab === "overview" && canFinanceManage) ||
+          ((activeTab === "mpesa" || activeTab === "bank") && canPaymentManage) ? (
             <div className="flex flex-wrap gap-2">
-              {activeTab === "overview" && (
+              {activeTab === "overview" && canFinanceManage && (
                 <button className="btn-primary" onClick={() => { submissionToken.current += 1; setModalError(""); setShowExpenseForm(true); }}>
                   <Plus size={16} /> Record expense
                 </button>
               )}
-              {activeTab === "mpesa" && (
+              {activeTab === "mpesa" && canPaymentManage && (
                 <button className="btn-primary" onClick={() => { submissionToken.current += 1; setModalError(""); setShowSTKModal(true); }}>
                   <Smartphone size={16} /> Initiate STK Push
                 </button>
               )}
-              {activeTab === "bank" && (
+              {activeTab === "bank" && canPaymentManage && (
                 <>
                   <button className="btn-secondary" onClick={() => { submissionToken.current += 1; setModalError(""); setShowStatementModal(true); }}>
                     <Upload size={16} /> Import Statement
@@ -467,66 +513,24 @@ export default function FinancePage() {
         onKeyDown={onTabKeyDown}
         className="mb-6 flex border-b border-border-subtle"
       >
-        <button
-          onClick={() => selectTab("overview")}
-          role="tab"
-          id="tab-overview"
-          aria-selected={activeTab === "overview"}
-          aria-controls="panel-overview"
-          tabIndex={activeTab === "overview" ? 0 : -1}
-          className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
-            activeTab === "overview"
-              ? "border-primary text-foreground"
-              : "border-transparent text-muted hover:text-foreground"
-          }`}
-        >
-          Overview & Expenses
-        </button>
-        <button
-          onClick={() => selectTab("mpesa")}
-          role="tab"
-          id="tab-mpesa"
-          aria-selected={activeTab === "mpesa"}
-          aria-controls="panel-mpesa"
-          tabIndex={activeTab === "mpesa" ? 0 : -1}
-          className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
-            activeTab === "mpesa"
-              ? "border-primary text-foreground"
-              : "border-transparent text-muted hover:text-foreground"
-          }`}
-        >
-          M-Pesa Payments
-        </button>
-        <button
-          onClick={() => selectTab("bank")}
-          role="tab"
-          id="tab-bank"
-          aria-selected={activeTab === "bank"}
-          aria-controls="panel-bank"
-          tabIndex={activeTab === "bank" ? 0 : -1}
-          className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
-            activeTab === "bank"
-              ? "border-primary text-foreground"
-              : "border-transparent text-muted hover:text-foreground"
-          }`}
-        >
-          Bank Transfers
-        </button>
-        <button
-          onClick={() => selectTab("review")}
-          role="tab"
-          id="tab-review"
-          aria-selected={activeTab === "review"}
-          aria-controls="panel-review"
-          tabIndex={activeTab === "review" ? 0 : -1}
-          className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
-            activeTab === "review"
-              ? "border-primary text-foreground"
-              : "border-transparent text-muted hover:text-foreground"
-          }`}
-        >
-          Review Queue
-        </button>
+        {visibleTabs.map((tab) => (
+          <button
+            key={tab}
+            onClick={() => selectTab(tab)}
+            role="tab"
+            id={`tab-${tab}`}
+            aria-selected={activeTab === tab}
+            aria-controls={`panel-${tab}`}
+            tabIndex={activeTab === tab ? 0 : -1}
+            className={`border-b-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
+              activeTab === tab
+                ? "border-primary text-foreground"
+                : "border-transparent text-muted hover:text-foreground"
+            }`}
+          >
+            {TAB_LABELS[tab]}
+          </button>
+        ))}
       </div>
 
       {/* OVERVIEW & EXPENSES TAB */}
@@ -550,7 +554,7 @@ export default function FinancePage() {
             />
           </div>
 
-          {canManage && showExpenseForm && (
+          {canFinanceManage && showExpenseForm && (
             <form
               onSubmit={submitExpense}
               onChange={() => setModalError("")}
@@ -834,7 +838,7 @@ export default function FinancePage() {
                       <td className="px-5 py-4 text-muted">{item.description || "—"}</td>
                       <td className="px-5 py-4 text-right font-semibold">{formatMoney(item.amount)}</td>
                       <td className="px-5 py-4 text-right">
-                        {canManage &&
+                        {canPaymentManage &&
                           (item.transaction_status === "pending" ? (
                             <span className="text-xs text-muted">Awaiting result</span>
                           ) : (
@@ -923,7 +927,9 @@ export default function FinancePage() {
               >
                 Cancel
               </button>
-              <button className="btn-primary">Send Prompt</button>
+              <button className="btn-primary" disabled={stkSubmitting}>
+                {stkSubmitting ? "Sending…" : "Send Prompt"}
+              </button>
             </div>
           </form>
         </div>

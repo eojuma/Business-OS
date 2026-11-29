@@ -88,8 +88,9 @@ type Repository interface {
 	CreateSupplierPayout(tx *MpesaTransaction) error
 	UpdateMpesaTransaction(tx *MpesaTransaction) error
 	// BufferMpesaCallback stores a provider callback that cannot yet be matched
-	// to a transaction so it can be applied when the reservation appears.
-	BufferMpesaCallback(kind, providerRef string, body []byte) error
+	// to a transaction so it can be applied when the reservation appears. It
+	// returns the stored event so a direct application can mark it processed.
+	BufferMpesaCallback(kind, providerRef string, body []byte) (*MpesaCallbackEvent, error)
 	// TakeBufferedMpesaCallback returns the oldest unprocessed buffered callback
 	// for the provider reference.
 	TakeBufferedMpesaCallback(kind, providerRef string) (*MpesaCallbackEvent, error)
@@ -170,12 +171,16 @@ func (r *repository) mpesaReceiptExists(tx *MpesaTransaction) bool {
 
 // BufferMpesaCallback stores a provider callback that cannot yet be matched to
 // a transaction.
-func (r *repository) BufferMpesaCallback(kind, providerRef string, body []byte) error {
-	return r.db.Create(&MpesaCallbackEvent{
+func (r *repository) BufferMpesaCallback(kind, providerRef string, body []byte) (*MpesaCallbackEvent, error) {
+	event := &MpesaCallbackEvent{
 		Kind:        kind,
 		ProviderRef: providerRef,
 		Body:        string(body),
-	}).Error
+	}
+	if err := r.db.Create(event).Error; err != nil {
+		return nil, err
+	}
+	return event, nil
 }
 
 // TakeBufferedMpesaCallback returns the oldest unprocessed callback for the
@@ -708,7 +713,9 @@ func (r *repository) ListMpesaPaymentNotesByPrefix(businessID uuid.UUID, prefix 
 // transaction id). Recovering by source transaction prevents a retry that picks
 // a different target from paying the same money twice.
 func (r *repository) FindReconciliationApplication(businessID uuid.UUID, marker string) (ReconciledEntityType, uuid.UUID, bool, error) {
-	like := marker + "%"
+	// Notes append " <suffix>" after the marker. Requiring the separator stops
+	// receipt ABC123 from matching the entry written for receipt ABC1234.
+	like := marker + " %"
 
 	var invoicePayment invoices.InvoicePayment
 	err := r.db.Where("business_id = ? AND note LIKE ?", businessID, like).Order("created_at ASC").First(&invoicePayment).Error

@@ -140,7 +140,7 @@ func (c *mpesaClient) InitiateSTKPush(ctx context.Context, req DarajaSTKPushRequ
 
 	var stkResp DarajaSTKPushResponse
 	if err := json.Unmarshal(bodyBytes, &stkResp); err != nil {
-		return nil, fmt.Errorf("decode stk response: %w", err)
+		return nil, classifyUndecodableResponse(resp.StatusCode, bodyBytes, err)
 	}
 
 	// A non-zero ResponseCode is an explicit rejection regardless of HTTP status.
@@ -198,7 +198,7 @@ func (c *mpesaClient) InitiateB2CPayout(ctx context.Context, req DarajaB2CReques
 
 	var b2cResp DarajaB2CResponse
 	if err := json.Unmarshal(bodyBytes, &b2cResp); err != nil {
-		return nil, fmt.Errorf("decode b2c response: %w", err)
+		return nil, classifyUndecodableResponse(resp.StatusCode, bodyBytes, err)
 	}
 
 	// A non-zero ResponseCode is an explicit rejection regardless of HTTP status.
@@ -217,6 +217,25 @@ func (c *mpesaClient) InitiateB2CPayout(ctx context.Context, req DarajaB2CReques
 	}
 
 	return &b2cResp, nil
+}
+
+// classifyUndecodableResponse maps a gateway response whose body is not JSON
+// (for example a proxy HTML error page) to the same outcome as a decodable
+// response with that status. A 4xx is a definitive rejection, while a 5xx stays
+// ambiguous because the request may still have been accepted.
+func classifyUndecodableResponse(status int, body []byte, decodeErr error) error {
+	snippet := strings.TrimSpace(string(body))
+	if len(snippet) > 120 {
+		snippet = snippet[:120]
+	}
+	switch {
+	case status >= 500:
+		return fmt.Errorf("%w: status %d, undecodable body %q: %v", ErrTransactionAmbiguous, status, snippet, decodeErr)
+	case status >= 400:
+		return fmt.Errorf("%w: status %d, undecodable body %q: %v", ErrTransactionFailed, status, snippet, decodeErr)
+	default:
+		return fmt.Errorf("decode response (status %d): %w", status, decodeErr)
+	}
 }
 
 // GeneratePassword generates the Daraja STK push password: base64(ShortCode + Passkey + Timestamp).

@@ -94,15 +94,16 @@ func (f *fakePaymentRepository) DeleteMpesaTransaction(id uuid.UUID) error {
 	return nil
 }
 
-func (f *fakePaymentRepository) BufferMpesaCallback(kind, providerRef string, body []byte) error {
-	f.callbacks = append(f.callbacks, &MpesaCallbackEvent{
+func (f *fakePaymentRepository) BufferMpesaCallback(kind, providerRef string, body []byte) (*MpesaCallbackEvent, error) {
+	event := &MpesaCallbackEvent{
 		ID:          uuid.New(),
 		Kind:        kind,
 		ProviderRef: providerRef,
 		Body:        string(body),
 		CreatedAt:   time.Now(),
-	})
-	return nil
+	}
+	f.callbacks = append(f.callbacks, event)
+	return event, nil
 }
 
 func (f *fakePaymentRepository) TakeBufferedMpesaCallback(kind, providerRef string) (*MpesaCallbackEvent, error) {
@@ -2706,20 +2707,24 @@ func TestReconciliationGuardsAgainstDatabase(t *testing.T) {
 	if current != schema {
 		t.Fatalf("current_schema = %q, want the disposable schema %q", current, schema)
 	}
-	if err := scoped.AutoMigrate(&MpesaTransaction{}, &suppliers.Supplier{}); err != nil {
+	if err := scoped.AutoMigrate(&MpesaTransaction{}, &suppliers.Supplier{}, &invoices.InvoicePayment{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	repo := &repository{db: scoped}
 
-	// The advisory lock must serialize concurrent reviewers for the same row.
-	var inside, maxInside int32
+	// The advisory lock must serialize concurrent reviewers for the same row,
+	// and every contender must actually acquire it (a lock error must not look
+	// like serialization).
+	var inside, maxInside, ran int32
+	errCh := make(chan error, 4)
 	var wg sync.WaitGroup
 	lockID := uuid.New()
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = repo.WithReconciliationLock("bank", lockID, func() error {
+			errCh <- repo.WithReconciliationLock("bank", lockID, func() error {
+				atomic.AddInt32(&ran, 1)
 				n := atomic.AddInt32(&inside, 1)
 				if n > atomic.LoadInt32(&maxInside) {
 					atomic.StoreInt32(&maxInside, n)
@@ -2731,6 +2736,15 @@ func TestReconciliationGuardsAgainstDatabase(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("lock contender failed: %v", err)
+		}
+	}
+	if got := atomic.LoadInt32(&ran); got != 4 {
+		t.Fatalf("closures entered = %d, want 4", got)
+	}
 	if maxInside != 1 {
 		t.Fatalf("concurrent lock holders = %d, want 1", maxInside)
 	}
@@ -2874,6 +2888,28 @@ func TestReconciliationGuardsAgainstDatabase(t *testing.T) {
 	}
 	if err := repo.CreateSupplierPayout(afterCompletion); !errors.Is(err, ErrPayoutExceedsPayable) {
 		t.Fatalf("completed-unposted overpayment error = %v, want ErrPayoutExceedsPayable", err)
+	}
+
+	// Recovery must match the exact receipt. A note written for receipt
+	// ABC1234 must not be recovered as the application of receipt ABC123.
+	shortInvoice, longInvoice := uuid.New(), uuid.New()
+	now := time.Now()
+	for _, p := range []invoices.InvoicePayment{
+		{ID: uuid.New(), BusinessID: businessID, InvoiceID: shortInvoice, Amount: 1000,
+			Note: "M-Pesa ABC123 invoice payment", PaidAt: now},
+		{ID: uuid.New(), BusinessID: businessID, InvoiceID: longInvoice, Amount: 2000,
+			Note: "M-Pesa ABC1234 invoice payment", PaidAt: now.Add(time.Second)},
+	} {
+		if err := scoped.Create(&p).Error; err != nil {
+			t.Fatalf("seed invoice payment: %v", err)
+		}
+	}
+	entityType, recovered, found, err := repo.FindReconciliationApplication(businessID, "M-Pesa ABC123")
+	if err != nil {
+		t.Fatalf("find application: %v", err)
+	}
+	if !found || entityType != EntityInvoice || recovered != shortInvoice {
+		t.Fatalf("recovery = %v/%s/%v, want the ABC123 invoice %s", entityType, recovered, found, shortInvoice)
 	}
 }
 

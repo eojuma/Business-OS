@@ -9,6 +9,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// allowedAddr is inside the allowlist and the 203.0.113.0/24 test ranges.
+const allowedAddr = "203.0.113.7:5555"
+
 func TestRequireIPAllowlistAllowsListedAndRejectsOthers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -27,7 +30,7 @@ func TestRequireIPAllowlistAllowsListedAndRejectsOthers(t *testing.T) {
 	}{
 		{"cidr member", "10.1.2.3:5555", http.StatusOK, true},
 		{"mapped cidr member", "[::ffff:10.1.2.3]:5555", http.StatusOK, true},
-		{"exact ip", "203.0.113.7:5555", http.StatusOK, true},
+		{"exact ip", allowedAddr, http.StatusOK, true},
 		{"outside", "192.168.1.1:5555", http.StatusForbidden, false},
 	}
 	for _, tc := range cases {
@@ -102,7 +105,7 @@ func TestRequireIPAllowlistInvalidEntryFailsClosed(t *testing.T) {
 	})
 
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/callback", nil)
-	req.RemoteAddr = "203.0.113.7:5555"
+	req.RemoteAddr = allowedAddr
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
@@ -110,6 +113,53 @@ func TestRequireIPAllowlistInvalidEntryFailsClosed(t *testing.T) {
 	}
 	if called {
 		t.Fatal("an invalid allowlist must not invoke the handler")
+	}
+}
+
+func TestRequireIPAllowlistMappedPrefixMustBeAtLeastSlash96(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// A mapped /95 has no IPv4 equivalent. Clamping it must not widen the
+	// allowlist to every IPv4 source.
+	router := gin.New()
+	router.Use(RequireIPAllowlist([]string{"::ffff:0:0/95"}))
+	called := false
+	router.POST("/callback", func(c *gin.Context) {
+		called = true
+		c.Status(http.StatusOK)
+	})
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/callback", nil)
+	req.RemoteAddr = allowedAddr
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403 for a mapped prefix shorter than /96", w.Code)
+	}
+	if called {
+		t.Fatal("a mapped prefix shorter than /96 must not invoke the handler")
+	}
+}
+
+func TestRequireIPAllowlistMappedPrefixNormalizes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// ::ffff:203.0.113.0/120 is IPv4 203.0.113.0/24 and must still match.
+	router := gin.New()
+	router.Use(RequireIPAllowlist([]string{"::ffff:203.0.113.0/120"}))
+	called := false
+	router.POST("/callback", func(c *gin.Context) {
+		called = true
+		c.Status(http.StatusOK)
+	})
+
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/callback", nil)
+	req.RemoteAddr = allowedAddr
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 for a normalized mapped /120", w.Code)
+	}
+	if !called {
+		t.Fatal("a mapped /120 covering the client must invoke the handler")
 	}
 }
 
@@ -124,7 +174,7 @@ func TestRequireIPAllowlistBlankOnlyFailsClosed(t *testing.T) {
 	})
 
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/callback", nil)
-	req.RemoteAddr = "203.0.113.7:5555"
+	req.RemoteAddr = allowedAddr
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {

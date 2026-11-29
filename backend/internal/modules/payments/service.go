@@ -928,7 +928,8 @@ func (s *service) handleB2CResultBody(body []byte, allowBuffer bool) error {
 		}
 		// The initiation response may still be in flight. Buffer the result so
 		// acknowledging it does not lose the provider's outcome.
-		if bufferErr := s.repo.BufferMpesaCallback(mpesaCallbackB2CResult, res.ConversationID, body); bufferErr != nil {
+		event, bufferErr := s.repo.BufferMpesaCallback(mpesaCallbackB2CResult, res.ConversationID, body)
+		if bufferErr != nil {
 			return fmt.Errorf("buffer b2c result: %w", bufferErr)
 		}
 		// The reservation may have been saved between the miss and the insert.
@@ -940,6 +941,17 @@ func (s *service) handleB2CResultBody(body []byte, allowBuffer bool) error {
 			}
 			return fmt.Errorf("recheck b2c conversation %s: %w", res.ConversationID, err)
 		}
+		// The result is applied directly below, so the buffered copy must not
+		// stay pending: a later drain would apply the same payout again.
+		if err := s.applyB2CResult(tx, res, body); err != nil {
+			return err
+		}
+		if event != nil {
+			if markErr := s.repo.MarkBufferedMpesaCallbackProcessed(event.ID); markErr != nil {
+				log.Printf("payments: mark directly applied b2c result %s processed failed: %v", res.ConversationID, markErr)
+			}
+		}
+		return nil
 	}
 
 	return s.applyB2CResult(tx, res, body)
@@ -1151,17 +1163,18 @@ func (s *service) HandleB2CTimeout(signatureHeader string, body []byte) error {
 // be recorded, leaving the caller to surface the transaction for review.
 func (s *service) autoReconcileMpesa(tx *MpesaTransaction) error {
 	marker := mpesaMarker(tx)
+	prefix := markerPrefix(marker)
 
 	// Guard: if this M-Pesa receipt has already been applied to any target
 	// (invoice, customer credit, or supplier), do not re-apply it. This
 	// prevents double-settlement when reconciliation is retried after a save
 	// failure leaves the receipt eligible in the review queue.
-	allNotes, err := s.repo.ListMpesaPaymentNotesByPrefix(tx.BusinessID, marker)
+	allNotes, err := s.repo.ListMpesaPaymentNotesByPrefix(tx.BusinessID, prefix)
 	if err != nil {
 		return fmt.Errorf("list mpesa payment notes: %w", err)
 	}
 	for _, note := range allNotes {
-		if strings.HasPrefix(note, marker) {
+		if strings.HasPrefix(note, prefix) {
 			// Recover the target of the existing posting so a caller that owns
 			// the row can link it instead of leaving the settlement unlinked.
 			entityType, entityID, found, findErr := s.repo.FindReconciliationApplication(tx.BusinessID, marker)
@@ -1249,6 +1262,17 @@ func mpesaMarker(tx *MpesaTransaction) string {
 	return "M-Pesa " + ref
 }
 
+// markerPrefix is the delimiter-terminated form of a reconciliation marker.
+// Ledger notes always append " <suffix>" after the marker, so requiring the
+// separating space stops a receipt that is a prefix of another (ABC123 vs
+// ABC1234) from matching the longer receipt's ledger entry.
+func markerPrefix(marker string) string {
+	if strings.HasSuffix(marker, " ") {
+		return marker
+	}
+	return marker + " "
+}
+
 // bankMarker is the stable prefix that identifies payments applied for one bank
 // transaction, mirroring mpesaMarker so manual review retries dedupe instead of
 // recording a second payment.
@@ -1319,8 +1343,9 @@ func (s *service) invoicePaymentExists(invoiceID, businessID uuid.UUID, marker s
 	if err != nil {
 		return false, fmt.Errorf("list invoice payments: %w", err)
 	}
+	prefix := markerPrefix(marker)
 	for _, payment := range payments {
-		if strings.HasPrefix(payment.Note, marker) {
+		if strings.HasPrefix(payment.Note, prefix) {
 			return true, nil
 		}
 	}
@@ -1335,8 +1360,9 @@ func (s *service) customerPaymentExists(customerID, businessID uuid.UUID, marker
 	if err != nil {
 		return false, fmt.Errorf("list customer payments: %w", err)
 	}
+	prefix := markerPrefix(marker)
 	for _, payment := range payments {
-		if strings.HasPrefix(payment.Note, marker) {
+		if strings.HasPrefix(payment.Note, prefix) {
 			return true, nil
 		}
 	}
@@ -1351,8 +1377,9 @@ func (s *service) supplierPaymentExists(supplierID, businessID uuid.UUID, marker
 	if err != nil {
 		return false, fmt.Errorf("list supplier payments: %w", err)
 	}
+	prefix := markerPrefix(marker)
 	for _, payment := range payments {
-		if strings.HasPrefix(payment.Note, marker) {
+		if strings.HasPrefix(payment.Note, prefix) {
 			return true, nil
 		}
 	}
@@ -1370,14 +1397,15 @@ func (s *service) receiptAlreadyApplied(receipt string, businessID uuid.UUID) (b
 		return false, nil
 	}
 	marker := "M-Pesa " + receipt
-	notes, err := s.repo.ListMpesaPaymentNotesByPrefix(businessID, marker)
+	prefix := markerPrefix(marker)
+	notes, err := s.repo.ListMpesaPaymentNotesByPrefix(businessID, prefix)
 	if err != nil {
 		// Fail closed: if we cannot verify, stop reconciliation rather than risk
 		// applying the receipt a second time.
 		return false, fmt.Errorf("list mpesa payment notes: %w", err)
 	}
 	for _, note := range notes {
-		if strings.HasPrefix(note, marker) {
+		if strings.HasPrefix(note, prefix) {
 			return true, nil
 		}
 	}
@@ -1400,8 +1428,9 @@ func (s *service) findBankExpense(businessID uuid.UUID, ctx *reviewReconcileCont
 		return nil, fmt.Errorf("list expenses for dedupe: %w", err)
 	}
 	marker := bankMarker(ctx.bankTx)
+	prefix := markerPrefix(marker)
 	for i := range expenses {
-		if expenses[i].Amount == ctx.amount && strings.HasPrefix(expenses[i].Description, marker) {
+		if expenses[i].Amount == ctx.amount && strings.HasPrefix(expenses[i].Description, prefix) {
 			return &expenses[i], nil
 		}
 	}
@@ -1425,8 +1454,9 @@ func (s *service) findMpesaExpense(tx *MpesaTransaction, marker string) (*financ
 		// already booked, so surface the error instead of creating a duplicate.
 		return nil, fmt.Errorf("list expenses for dedupe: %w", err)
 	}
+	prefix := markerPrefix(marker)
 	for i := range expenses {
-		if strings.HasPrefix(expenses[i].Description, marker) {
+		if strings.HasPrefix(expenses[i].Description, prefix) {
 			return &expenses[i], nil
 		}
 	}

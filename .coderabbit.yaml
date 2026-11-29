@@ -1,0 +1,21 @@
+# CodeRabbit configuration.
+#
+# Payment and reconciliation PRs here are large (this one is ~10k lines across
+# the ledger, M-Pesa callbacks and the finance UI). With incremental review on,
+# every push re-reviewed the whole diff and produced a fresh batch of findings
+# instead of converging, so fixes never reduced the open set.
+#
+# Review once when the PR opens, then pause after a few reviewed commits. Push
+# again only when a fix changes the design.
+language: en-US
+reviews:
+  profile: chill
+  auto_review:
+    enabled: true
+    auto_incremental_review: false
+    auto_pause_after_reviewed_commits: 3
+    drafts: false
+  path_filters:
+    - "!frontend/tsconfig.tsbuildinfo"
+    - "!**/*.lock"
+    - "!**/node_modules/**"

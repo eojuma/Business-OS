@@ -6,7 +6,7 @@ import (
 )
 
 // LogSender writes messages to the application log instead of sending them.
-// It is used when SMTP is not configured (development/test).
+// It is used when no delivery transport is configured (development/test).
 type LogSender struct {
 	Logger *log.Logger
 }
@@ -21,6 +21,6 @@ func NewLog(logger *log.Logger) *LogSender {
 
 // Send implements Sender.
 func (s *LogSender) Send(_ context.Context, msg Message) error {
-	s.Logger.Printf("email (SMTP not configured): to=%q subject=%q\n%s", msg.To, msg.Subject, msg.Text)
+	s.Logger.Printf("email (no delivery transport configured): to=%q subject=%q\n%s", msg.To, msg.Subject, msg.Text)
 	return nil
 }

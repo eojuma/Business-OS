@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -66,6 +67,80 @@ func TestValidateAllowsKnownNonProductionEnvs(t *testing.T) {
 		if err := (&Config{AppEnv: env}).Validate(); err != nil {
 			t.Fatalf("APP_ENV %q rejected: %v", env, err)
 		}
+	}
+}
+
+func TestEmailFromPrefersResendFrom(t *testing.T) {
+	cfg := &Config{ResendFrom: "resend@example.com", SMTPFrom: "smtp@example.com"}
+	if got := cfg.EmailFrom(); got != "resend@example.com" {
+		t.Fatalf("EmailFrom = %q, want resend@example.com", got)
+	}
+
+	cfg.ResendFrom = " "
+	if got := cfg.EmailFrom(); got != "smtp@example.com" {
+		t.Fatalf("EmailFrom fallback = %q, want smtp@example.com", got)
+	}
+}
+
+func TestEmailConfigured(t *testing.T) {
+	if (&Config{}).EmailConfigured() {
+		t.Fatal("empty config must not report a delivery transport")
+	}
+	if !(&Config{ResendAPIKey: "re_123"}).EmailConfigured() {
+		t.Fatal("Resend must count as a delivery transport")
+	}
+	if !(&Config{SMTPHost: "smtp.example.com"}).EmailConfigured() {
+		t.Fatal("SMTP must count as a delivery transport")
+	}
+}
+
+// productionConfig returns a configuration that satisfies every production
+// requirement except the email settings each test overrides.
+func productionConfig() *Config {
+	return &Config{
+		AppEnv:         productionEnv,
+		JWTSecret:      strings.Repeat("x", 32),
+		DBPassword:     "strong-password",
+		DBSSLMode:      "require",
+		FrontendURL:    "https://app.example.com",
+		FrontendURLSet: true,
+		ResendAPIKey:   "re_123",
+		ResendFrom:     "Business OS <no-reply@example.com>",
+		SMTPFrom:       defaultEmailFrom,
+	}
+}
+
+func TestValidateAcceptsResendInProduction(t *testing.T) {
+	if err := productionConfig().Validate(); err != nil {
+		t.Fatalf("Resend configuration rejected: %v", err)
+	}
+}
+
+func TestValidateAcceptsSMTPInProduction(t *testing.T) {
+	cfg := productionConfig()
+	cfg.ResendAPIKey = ""
+	cfg.ResendFrom = ""
+	cfg.SMTPHost = "smtp.example.com"
+	cfg.SMTPFrom = "Business OS <no-reply@example.com>"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("SMTP configuration rejected: %v", err)
+	}
+}
+
+func TestValidateRequiresEmailTransportInProduction(t *testing.T) {
+	cfg := productionConfig()
+	cfg.ResendAPIKey = ""
+	cfg.SMTPHost = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("production without Resend or SMTP was accepted")
+	}
+}
+
+func TestValidateRejectsPlaceholderSenderInProduction(t *testing.T) {
+	cfg := productionConfig()
+	cfg.ResendFrom = ""
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("production with the development sender address was accepted")
 	}
 }
 

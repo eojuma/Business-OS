@@ -1,6 +1,6 @@
 // Package email sends transactional messages. It exposes a small Sender
-// interface so the application can fall back to logging during development and
-// use SMTP in production without changing callers.
+// interface so the application can use Resend or SMTP in production and fall
+// back to logging during development without changing callers.
 package email
 
 import (

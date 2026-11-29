@@ -6,6 +6,11 @@ All notable changes to Business OS are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Resend transactional email delivery (`RESEND_API_KEY` / `RESEND_FROM`),
+  preferred over SMTP when configured, with a `cmd/mailtest` smoke-test command.
+
 ## [0.1.0] - 2026-10-31
 
 Initial release: a multi-tenant operations platform for hardware retailers,

@@ -47,8 +47,14 @@ type Config struct {
 	// Identity Services ID tokens. When empty, /auth/google returns 503.
 	GoogleClientID string
 
-	// SMTP settings deliver email-verification messages. When SMTPHost is empty
-	// the sender falls back to logging links (development only).
+	// Resend settings deliver transactional email through the Resend API. When
+	// ResendAPIKey is set it takes precedence over SMTP.
+	ResendAPIKey string
+	ResendFrom   string
+
+	// SMTP settings are used when Resend is not configured. When both
+	// ResendAPIKey and SMTPHost are empty the sender logs messages (development
+	// only).
 	SMTPHost     string
 	SMTPPort     string
 	SMTPUsername string
@@ -134,11 +140,14 @@ func Load() *Config {
 
 		GoogleClientID: getEnv("GOOGLE_CLIENT_ID", ""),
 
+		ResendAPIKey: getEnv("RESEND_API_KEY", ""),
+		ResendFrom:   getEnv("RESEND_FROM", ""),
+
 		SMTPHost:     getEnv("SMTP_HOST", ""),
 		SMTPPort:     getEnv("SMTP_PORT", "587"),
 		SMTPUsername: getEnv("SMTP_USERNAME", ""),
 		SMTPPassword: getEnv("SMTP_PASSWORD", ""),
-		SMTPFrom:     getEnv("SMTP_FROM", "Business OS <no-reply@businessos.local>"),
+		SMTPFrom:     getEnv("SMTP_FROM", defaultEmailFrom),
 		SMTPTLS:      getEnvBool("SMTP_TLS", true),
 
 		EmailVerificationTTLHours: getEnvInt("EMAIL_VERIFICATION_TTL_HOURS", 24),
@@ -181,6 +190,26 @@ func normalizeEnv(value string) string {
 
 // validEnv reports whether APP_ENV is a supported environment name.
 const productionEnv = "production"
+
+// defaultEmailFrom is the development placeholder sender. Production rejects it
+// because no provider will deliver mail from a .local domain.
+const defaultEmailFrom = "Business OS <no-reply@businessos.local>"
+
+// EmailFrom returns the address transactional email is sent from. Resend uses
+// its own value when set and otherwise falls back to SMTP_FROM so a single
+// sender address can serve both transports.
+func (c *Config) EmailFrom() string {
+	if from := strings.TrimSpace(c.ResendFrom); from != "" {
+		return from
+	}
+	return c.SMTPFrom
+}
+
+// EmailConfigured reports whether a real delivery transport is configured.
+// When false, messages are only written to the application log.
+func (c *Config) EmailConfigured() bool {
+	return strings.TrimSpace(c.ResendAPIKey) != "" || strings.TrimSpace(c.SMTPHost) != ""
+}
 
 func validEnv(env string) bool {
 	switch env {
@@ -241,13 +270,14 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("MPESA_BUSINESS_ID must be a valid UUID: %w", err)
 		}
 	}
-	// Email/password sign-ups verify their address; without SMTP the message
-	// cannot be delivered, so fail fast instead of silently breaking sign-up.
-	if c.SMTPHost == "" {
-		return fmt.Errorf("SMTP_HOST must be configured in production so verification emails can be delivered")
+	// Email/password sign-ups verify their address; without a delivery
+	// transport the message cannot be sent, so fail fast instead of silently
+	// breaking sign-up. Resend is preferred, with SMTP as the fallback.
+	if !c.EmailConfigured() {
+		return fmt.Errorf("RESEND_API_KEY or SMTP_HOST must be configured in production so verification emails can be delivered")
 	}
-	if c.SMTPFrom == "" {
-		return fmt.Errorf("SMTP_FROM must be configured in production")
+	if from := strings.TrimSpace(c.EmailFrom()); from == "" || from == defaultEmailFrom {
+		return fmt.Errorf("RESEND_FROM (or SMTP_FROM) must be set to a deliverable sender address in production")
 	}
 	// Verification links and CORS use FRONTEND_URL, so production must point at
 	// the deployed origin rather than silently keeping the localhost default.

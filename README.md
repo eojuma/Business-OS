@@ -258,10 +258,19 @@ Password sign-ups must confirm their email address before they can sign in. Exis
 - `POST /auth/email/verify` consumes the token; `POST /auth/email/resend` issues a fresh link (always returns `202`, so addresses cannot be enumerated).
 - `POST /auth/login` returns `403` with code `email_not_verified` until the address is confirmed.
 - Tokens are stored only as SHA-256 hashes, expire after `EMAIL_VERIFICATION_TTL_HOURS` (default 24), and can be used once.
-- SMTP is required in production (`APP_ENV=production` refuses to start without `SMTP_HOST`). In development the link is written to the backend log instead of being emailed.
+- A delivery transport is required in production (`APP_ENV=production` refuses to start without `RESEND_API_KEY` or `SMTP_HOST`). Resend is used when `RESEND_API_KEY` is set; otherwise SMTP is used. In development, with neither configured, the link is written to the backend log instead of being emailed.
+- `RESEND_FROM` must be a sender on a domain verified in Resend. `onboarding@resend.dev` only delivers to the Resend account owner's address and is intended for testing.
 - Connecting Google marks the account verified because Google has proven inbox ownership.
 
 ```bash
+# Resend (preferred)
+RESEND_API_KEY=re_...
+RESEND_FROM="Business OS <no-reply@example.com>"
+EMAIL_VERIFICATION_TTL_HOURS=24
+```
+
+```bash
+# SMTP fallback
 SMTP_HOST=smtp.example.com
 SMTP_PORT=587
 SMTP_USERNAME=...
@@ -269,6 +278,13 @@ SMTP_PASSWORD=...
 SMTP_FROM="Business OS <no-reply@example.com>"
 SMTP_TLS=true
 EMAIL_VERIFICATION_TTL_HOURS=24
+```
+
+Verify the configured transport without starting the API:
+
+```bash
+cd backend
+go run ./cmd/mailtest you@example.com
 ```
 
 ### 6. Reproduce CI locally
@@ -298,10 +314,12 @@ mise run db:test:up   # start the test PostgreSQL instance
 | `JWT_SECRET` | development placeholder | JWT signing key; must be set in production |
 | `JWT_EXPIRY_HOURS` | `24` | Token lifetime |
 | `GOOGLE_CLIENT_ID` | empty | Enables Google sign-in when set |
-| `SMTP_HOST` | empty | SMTP relay for verification emails; required in production |
+| `RESEND_API_KEY` | empty | Resend API key; preferred delivery transport when set |
+| `RESEND_FROM` | empty | Sender address for Resend; falls back to `SMTP_FROM`. Must use a domain verified in Resend |
+| `SMTP_HOST` | empty | SMTP relay used when Resend is not configured; required in production if `RESEND_API_KEY` is empty |
 | `SMTP_PORT` | `587` | SMTP port (STARTTLS) |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | empty | SMTP credentials (optional for open relays) |
-| `SMTP_FROM` | `Business OS <no-reply@businessos.local>` | Envelope/from address |
+| `SMTP_FROM` | `Business OS <no-reply@businessos.local>` | Envelope/from address (also the Resend fallback) |
 | `SMTP_TLS` | `true` | Whether the relay is expected to offer STARTTLS |
 | `EMAIL_VERIFICATION_TTL_HOURS` | `24` | Verification link lifetime |
 | `AI_PROVIDER` / `AI_MODEL` / `AI_BASE_URL` | Gemini defaults | OpenAI-compatible assistant provider |

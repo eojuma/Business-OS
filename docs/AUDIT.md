@@ -29,8 +29,10 @@ requests on protected business routes, with these deliberate exceptions:
 Before snapshots are read from the database immediately before the handler for
 updates, deletes, payments, restores, receives and role changes. After snapshots
 are read from the persisted row when the entity is known, otherwise from the API
-response. Public `POST /api/v1/business` creation is audited without an actor and
-uses the new business id from the response.
+response. Response-only fields are merged into that persisted snapshot, so a sale
+records its `line_items` (including `product_name` and `quantity`) even though
+line items live in a separate table. Public `POST /api/v1/business` creation is
+audited without an actor and uses the new business id from the response.
 
 Handlers that mutate a row inside their own transaction can call
 `audit.SetBeforeSnapshot` with the state they read under the row lock. This sets

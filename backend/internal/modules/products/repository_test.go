@@ -262,9 +262,12 @@ func TestRepositoryGetPricing(t *testing.T) {
 	}
 	db.Create(product)
 
-	price, cost, err := repo.GetPricing(businessID, product.ID)
+	name, price, cost, err := repo.GetPricing(businessID, product.ID)
 	if err != nil {
 		t.Fatalf("GetPricing failed: %v", err)
+	}
+	if name != "Priced Product" {
+		t.Fatalf("name = %q, want %q", name, "Priced Product")
 	}
 	if price != 25000 {
 		t.Fatalf("price = %v, want 25000", price)
@@ -278,7 +281,7 @@ func TestRepositoryGetPricingNotFound(t *testing.T) {
 	db, _ := setupTestDB(t)
 	repo := NewRepository(db)
 
-	_, _, err := repo.GetPricing(uuid.New(), uuid.New())
+	_, _, _, err := repo.GetPricing(uuid.New(), uuid.New())
 	if err != gorm.ErrRecordNotFound {
 		t.Fatalf("expected ErrRecordNotFound, got %v", err)
 	}

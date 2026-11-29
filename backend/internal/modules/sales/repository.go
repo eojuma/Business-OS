@@ -108,6 +108,9 @@ func (r *repository) FindByID(id, businessID uuid.UUID) (*Sale, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := r.fillProductNames([]*Sale{&sale}, businessID); err != nil {
+		return nil, err
+	}
 	return &sale, nil
 }
 
@@ -120,5 +123,53 @@ func (r *repository) List(businessID uuid.UUID) ([]Sale, error) {
 	if err != nil {
 		return nil, err
 	}
+	refs := make([]*Sale, len(sales))
+	for i := range sales {
+		refs[i] = &sales[i]
+	}
+	if err := r.fillProductNames(refs, businessID); err != nil {
+		return nil, err
+	}
 	return sales, nil
+}
+
+// fillProductNames adds the current product name to each line item so sale
+// responses (and the audit snapshots built from them) show what was sold, not
+// just a product id.
+func (r *repository) fillProductNames(sales []*Sale, businessID uuid.UUID) error {
+	ids := make([]uuid.UUID, 0)
+	seen := make(map[uuid.UUID]struct{})
+	for _, sale := range sales {
+		for _, item := range sale.LineItems {
+			if _, ok := seen[item.ProductID]; ok {
+				continue
+			}
+			seen[item.ProductID] = struct{}{}
+			ids = append(ids, item.ProductID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	var products []struct {
+		ID   uuid.UUID
+		Name string
+	}
+	if err := r.db.Table("products").
+		Select("id, name").
+		Where("business_id = ? AND id IN ?", businessID, ids).
+		Scan(&products).Error; err != nil {
+		return err
+	}
+	names := make(map[uuid.UUID]string, len(products))
+	for _, product := range products {
+		names[product.ID] = product.Name
+	}
+	for _, sale := range sales {
+		for i := range sale.LineItems {
+			sale.LineItems[i].ProductName = names[sale.LineItems[i].ProductID]
+		}
+	}
+	return nil
 }

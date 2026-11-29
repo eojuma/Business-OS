@@ -44,14 +44,15 @@ func (Sale) TableName() string {
 }
 
 type SaleLineItem struct {
-	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	SaleID    uuid.UUID `gorm:"type:uuid;index;not null" json:"sale_id"`
-	ProductID uuid.UUID `gorm:"type:uuid;index;not null" json:"product_id"`
-	Quantity  int64     `gorm:"not null" json:"quantity"`
-	UnitPrice int64     `gorm:"not null" json:"unit_price"`
-	UnitCost  int64     `gorm:"not null;default:0" json:"unit_cost"`
-	Subtotal  int64     `gorm:"not null" json:"subtotal"`
-	CreatedAt time.Time `json:"created_at"`
+	ID          uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	SaleID      uuid.UUID `gorm:"type:uuid;index;not null" json:"sale_id"`
+	ProductID   uuid.UUID `gorm:"type:uuid;index;not null" json:"product_id"`
+	ProductName string    `gorm:"-" json:"product_name,omitempty"`
+	Quantity    int64     `gorm:"not null" json:"quantity"`
+	UnitPrice   int64     `gorm:"not null" json:"unit_price"`
+	UnitCost    int64     `gorm:"not null;default:0" json:"unit_cost"`
+	Subtotal    int64     `gorm:"not null" json:"subtotal"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 func (SaleLineItem) TableName() string {

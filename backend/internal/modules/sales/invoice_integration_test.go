@@ -103,6 +103,14 @@ func TestRepositoryCreateSaleCreatesInvoice(t *testing.T) {
 		t.Fatalf("invoice = %+v", sale.Invoice)
 	}
 
+	loaded, err := NewRepository(db).FindByID(sale.ID, businessID)
+	if err != nil {
+		t.Fatalf("load sale: %v", err)
+	}
+	if len(loaded.LineItems) != 1 || loaded.LineItems[0].ProductName != product.Name {
+		t.Fatalf("loaded line items = %+v, want product name %q", loaded.LineItems, product.Name)
+	}
+
 	quotation := &Sale{BusinessID: businessID, SaleType: SaleTypeQuotation, TotalAmount: 100}
 	quoteItems := []SaleLineItem{{ProductID: product.ID, Quantity: 1, UnitPrice: 100, Subtotal: 100}}
 	if err := NewRepository(db).CreateSale(quotation, quoteItems, noopInventory{}, noopCustomerCharger{}); err != nil {

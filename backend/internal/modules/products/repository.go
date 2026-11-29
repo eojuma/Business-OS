@@ -13,7 +13,7 @@ type Repository interface {
 	List(businessID uuid.UUID) ([]Product, error)
 	Update(p *Product) error
 	Delete(id, businessID uuid.UUID) error
-	GetPricing(businessID, productID uuid.UUID) (price, costPrice int64, err error)
+	GetPricing(businessID, productID uuid.UUID) (name string, price, costPrice int64, err error)
 	UpdateCostPriceTx(tx *gorm.DB, businessID, productID uuid.UUID, costPrice int64) error
 }
 
@@ -37,15 +37,15 @@ func (r *repository) FindByID(id, businessID uuid.UUID) (*Product, error) {
 	return &p, nil
 }
 
-func (r *repository) GetPricing(businessID, productID uuid.UUID) (int64, int64, error) {
+func (r *repository) GetPricing(businessID, productID uuid.UUID) (string, int64, int64, error) {
 	var p Product
-	err := r.db.Select("price", "cost_price").
+	err := r.db.Select("name", "price", "cost_price").
 		Where("id = ? AND business_id = ?", productID, businessID).
 		First(&p).Error
 	if err != nil {
-		return 0, 0, err
+		return "", 0, 0, err
 	}
-	return p.Price, p.CostPrice, nil
+	return p.Name, p.Price, p.CostPrice, nil
 }
 
 func (r *repository) UpdateCostPriceTx(tx *gorm.DB, businessID, productID uuid.UUID, costPrice int64) error {

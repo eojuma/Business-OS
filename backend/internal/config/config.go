@@ -2,6 +2,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/url"
@@ -75,7 +77,10 @@ type Config struct {
 	AIOCRModel string
 
 	// M-Pesa configuration
-	MpesaEnv            string
+	MpesaEnv string
+	// MpesaBaseURL overrides the Daraja API origin. When set it wins over
+	// MpesaEnv, so deployments can point at either environment explicitly.
+	MpesaBaseURL        string
 	MpesaConsumerKey    string
 	MpesaConsumerSecret string
 	MpesaPasskey        string
@@ -112,11 +117,32 @@ func Load() *Config {
 		frontendURL = "http://localhost:3000"
 	}
 
+	// M-Pesa credentials are read from MPESA_* first, then from the DARAJA_*
+	// names documented by Safaricom. Deployments that only set DARAJA_* work
+	// without renaming their existing environment variables.
+	mpesaConsumerKey := getEnvAlias("MPESA_CONSUMER_KEY", "DARAJA_CONSUMER_KEY")
+	mpesaConsumerSecret := getEnvAlias("MPESA_CONSUMER_SECRET", "DARAJA_CONSUMER_SECRET")
+	mpesaCallbackSecret := getEnvAlias("MPESA_CALLBACK_SECRET", "DARAJA_CALLBACK_SECRET")
+	if mpesaCallbackSecret == "" && mpesaConsumerSecret != "" {
+		// Callbacks are authenticated with a URL token derived from the signing
+		// secret. Derive a stable secret from the Daraja credentials when the
+		// deployment does not provide one, instead of refusing to start.
+		mpesaCallbackSecret = deriveCallbackSecret(mpesaConsumerKey, mpesaConsumerSecret)
+	}
+
+	// BACKEND_URL is required so provider callbacks reach this API host. A
+	// DARAJA_CALLBACK_URL supplies the same host; only its origin is used
+	// because the canonical callback path is appended by the payments service.
+	backendURL := strings.TrimSpace(getEnv("BACKEND_URL", ""))
+	if backendURL == "" {
+		backendURL = urlOrigin(getEnv("DARAJA_CALLBACK_URL", ""))
+	}
+
 	return &Config{
 		AppEnv:         appEnv,
 		AppPort:        getEnv("APP_PORT", "8080"),
 		FrontendURL:    frontendURL,
-		BackendURL:     strings.TrimSpace(getEnv("BACKEND_URL", "")),
+		BackendURL:     backendURL,
 		FrontendURLSet: frontendSet,
 		AllowedOrigins: parseOrigins(frontendURL, appEnv == productionEnv),
 		TrustedProxies: func() []string {
@@ -159,12 +185,13 @@ func Load() *Config {
 		AIOCRModel: getEnv("AI_OCR_MODEL", ""),
 
 		MpesaEnv:                   getEnv("MPESA_ENV", "sandbox"),
-		MpesaConsumerKey:           getEnv("MPESA_CONSUMER_KEY", ""),
-		MpesaConsumerSecret:        getEnv("MPESA_CONSUMER_SECRET", ""),
-		MpesaPasskey:               getEnv("MPESA_PASSKEY", ""),
-		MpesaShortCode:             getEnv("MPESA_SHORTCODE", ""),
-		MpesaStkCallbackURL:        getEnv("MPESA_STK_CALLBACK_URL", ""),
-		MpesaCallbackSecret:        getEnv("MPESA_CALLBACK_SECRET", ""),
+		MpesaBaseURL:               getEnvAlias("MPESA_BASE_URL", "DARAJA_BASE_URL"),
+		MpesaConsumerKey:           mpesaConsumerKey,
+		MpesaConsumerSecret:        mpesaConsumerSecret,
+		MpesaPasskey:               getEnvAlias("MPESA_PASSKEY", "DARAJA_PASSKEY"),
+		MpesaShortCode:             getEnvAlias("MPESA_SHORTCODE", "DARAJA_SHORTCODE"),
+		MpesaStkCallbackURL:        getEnvAlias("MPESA_STK_CALLBACK_URL"),
+		MpesaCallbackSecret:        mpesaCallbackSecret,
 		MpesaCallbackToken:         getEnv("MPESA_CALLBACK_TOKEN", ""),
 		MpesaCallbackIPAllowlist:   splitList(getEnv("MPESA_CALLBACK_IP_ALLOWLIST", "")),
 		MpesaB2CInitiatorName:      getEnv("MPESA_B2C_INITIATOR_NAME", ""),
@@ -374,6 +401,47 @@ func getEnv(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// getEnvAlias returns the first non-empty value among the given keys. The first
+// key is the canonical name; the rest are accepted aliases.
+func getEnvAlias(keys ...string) string {
+	for _, key := range keys {
+		if v, ok := os.LookupEnv(key); ok {
+			if value := strings.TrimSpace(v); value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+// urlOrigin returns the scheme and host of a URL, ignoring any path or query.
+// It returns an empty string when the value is not an absolute HTTP(S) URL.
+func urlOrigin(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
+// deriveCallbackSecret builds a stable signing secret from deployment-wide
+// Daraja credentials. The domain-separation label keeps it distinct from the
+// consumer secret, so the raw credential is never used as a signing key.
+func deriveCallbackSecret(consumerKey, consumerSecret string) string {
+	if strings.TrimSpace(consumerSecret) == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("business-os:mpesa-callback:" + consumerKey + ":" + consumerSecret))
+	return hex.EncodeToString(sum[:])
 }
 
 func getEnvInt(key string, fallback int) int {

@@ -144,6 +144,81 @@ func TestValidateRejectsPlaceholderSenderInProduction(t *testing.T) {
 	}
 }
 
+// TestLoadAcceptsDarajaEnvAliases ensures deployments that use Safaricom's
+// DARAJA_* names do not need to rename their environment variables.
+func TestLoadAcceptsDarajaEnvAliases(t *testing.T) {
+	for _, key := range []string{
+		"MPESA_CONSUMER_KEY", "MPESA_CONSUMER_SECRET", "MPESA_PASSKEY",
+		"MPESA_SHORTCODE", "MPESA_BASE_URL", "MPESA_STK_CALLBACK_URL",
+		"MPESA_CALLBACK_SECRET", "BACKEND_URL",
+	} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("DARAJA_CONSUMER_KEY", "daraja-key")
+	t.Setenv("DARAJA_CONSUMER_SECRET", "daraja-secret")
+	t.Setenv("DARAJA_PASSKEY", "daraja-passkey")
+	t.Setenv("DARAJA_SHORTCODE", "174379")
+	t.Setenv("DARAJA_BASE_URL", "https://sandbox.safaricom.co.ke")
+	t.Setenv("DARAJA_CALLBACK_URL", "https://api.example.com/api/v1/mpesa/callback")
+
+	cfg := Load()
+	if cfg.MpesaConsumerKey != "daraja-key" || cfg.MpesaConsumerSecret != "daraja-secret" {
+		t.Fatalf("credentials = %q/%q, want the DARAJA_* values", cfg.MpesaConsumerKey, cfg.MpesaConsumerSecret)
+	}
+	if cfg.MpesaPasskey != "daraja-passkey" || cfg.MpesaShortCode != "174379" {
+		t.Fatalf("passkey/shortcode = %q/%q, want the DARAJA_* values", cfg.MpesaPasskey, cfg.MpesaShortCode)
+	}
+	if cfg.MpesaBaseURL != "https://sandbox.safaricom.co.ke" {
+		t.Fatalf("base URL = %q, want the DARAJA_BASE_URL value", cfg.MpesaBaseURL)
+	}
+	if cfg.BackendURL != "https://api.example.com" {
+		t.Fatalf("backend URL = %q, want the DARAJA_CALLBACK_URL origin", cfg.BackendURL)
+	}
+	if cfg.MpesaCallbackSecret == "" {
+		t.Fatal("callback secret was not derived from the Daraja credentials")
+	}
+}
+
+// TestLoadPrefersCanonicalMpesaEnv documents that MPESA_* wins over DARAJA_*.
+func TestLoadPrefersCanonicalMpesaEnv(t *testing.T) {
+	t.Setenv("MPESA_CONSUMER_KEY", "canonical-key")
+	t.Setenv("DARAJA_CONSUMER_KEY", "alias-key")
+	t.Setenv("BACKEND_URL", "https://api.example.com")
+	t.Setenv("DARAJA_CALLBACK_URL", "https://other.example.com/callback")
+
+	cfg := Load()
+	if cfg.MpesaConsumerKey != "canonical-key" {
+		t.Fatalf("consumer key = %q, want the MPESA_* value", cfg.MpesaConsumerKey)
+	}
+	if cfg.BackendURL != "https://api.example.com" {
+		t.Fatalf("backend URL = %q, want the BACKEND_URL value", cfg.BackendURL)
+	}
+}
+
+func TestURLOriginRejectsInvalidValues(t *testing.T) {
+	for _, raw := range []string{"", "not a url", "ftp://example.com", "/relative/path"} {
+		if got := urlOrigin(raw); got != "" {
+			t.Fatalf("urlOrigin(%q) = %q, want empty", raw, got)
+		}
+	}
+	if got := urlOrigin("https://api.example.com/some/path?x=1"); got != "https://api.example.com" {
+		t.Fatalf("urlOrigin = %q, want the origin only", got)
+	}
+}
+
+func TestDeriveCallbackSecretIsStableAndDistinct(t *testing.T) {
+	first := deriveCallbackSecret("key", "secret")
+	if first == "" || first != deriveCallbackSecret("key", "secret") {
+		t.Fatal("derived callback secret must be stable and non-empty")
+	}
+	if first == deriveCallbackSecret("key", "other-secret") {
+		t.Fatal("different credentials must derive different callback secrets")
+	}
+	if deriveCallbackSecret("key", "") != "" {
+		t.Fatal("missing consumer secret must not derive a callback secret")
+	}
+}
+
 // TestParseCSVTrimsAndDropsEmptyValues documents its scenario and asserts the expected audit behaviour.
 func TestParseCSVTrimsAndDropsEmptyValues(t *testing.T) {
 	got := parseCSV(" 10.0.0.0/8, ,192.168.1.0/24,")

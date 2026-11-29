@@ -47,9 +47,12 @@ type mpesaClient struct {
 }
 
 func NewMpesaClient(cfg *config.Config) MpesaClient {
-	baseURL := "https://sandbox.safaricom.co.ke"
-	if strings.EqualFold(cfg.MpesaEnv, "production") {
-		baseURL = "https://api.safaricom.co.ke"
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.MpesaBaseURL), "/")
+	if baseURL == "" {
+		baseURL = "https://sandbox.safaricom.co.ke"
+		if strings.EqualFold(cfg.MpesaEnv, "production") {
+			baseURL = "https://api.safaricom.co.ke"
+		}
 	}
 	return &mpesaClient{
 		cfg: cfg,

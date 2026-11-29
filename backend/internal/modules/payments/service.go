@@ -918,6 +918,12 @@ func (s *service) handleB2CResultBody(body []byte, allowBuffer bool) error {
 	if res.ResultCode == nil {
 		return fmt.Errorf("b2c result missing ResultCode")
 	}
+	// Without a conversation id there is nothing to match against, and a
+	// buffered row keyed by an empty reference could never be drained. Reject
+	// the callback instead of acknowledging and dropping it.
+	if strings.TrimSpace(res.ConversationID) == "" {
+		return fmt.Errorf("b2c result missing ConversationID")
+	}
 	tx, err := s.repo.GetMpesaTransactionByCheckoutRequestID(res.ConversationID)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {

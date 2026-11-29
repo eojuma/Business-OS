@@ -3212,3 +3212,20 @@ func TestInvoiceNoteRecoveryUsesExactNote(t *testing.T) {
 		t.Fatalf("marker lookup on a full note = %v, %v; want false", ok, err)
 	}
 }
+
+// A B2C result without a conversation id cannot be matched or buffered. It must
+// be rejected rather than acknowledged, because a row keyed by an empty
+// provider reference can never be drained.
+func TestB2CResultRequiresConversationID(t *testing.T) {
+	repo := newFakePaymentRepository()
+	cfg := &config.Config{MpesaCallbackSecret: "sec"}
+	svc := NewService(repo, nil, cfg, nil, nil, &mockFinanceService{}, nil)
+
+	body := []byte(`{"Result":{"ResultCode":0,"ResultDesc":"ok","TransactionID":"B2C-NO-CONV"}}`)
+	if err := svc.HandleB2CResult(computeHMAC(cfg.MpesaCallbackSecret, body), body); err == nil {
+		t.Fatal("a B2C result without ConversationID must be rejected")
+	}
+	if len(repo.callbacks) != 0 {
+		t.Fatalf("buffered callbacks = %d, want none", len(repo.callbacks))
+	}
+}

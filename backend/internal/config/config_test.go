@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseOriginsAllowsLocalOriginsOutsideProduction(t *testing.T) {
@@ -230,5 +231,30 @@ func TestParseCSVTrimsAndDropsEmptyValues(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("parseCSV[%d] = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+func TestParseIntList(t *testing.T) {
+	got := parseIntList("14, 1,7,7,bad,-3")
+	want := []int{1, 7, 14}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	if fallback := parseIntList("none"); len(fallback) == 0 {
+		t.Fatal("expected a fallback cadence for invalid input")
+	}
+}
+
+func TestParseDuration(t *testing.T) {
+	if d := parseDuration("12h", time.Hour); d != 12*time.Hour {
+		t.Fatalf("got %v, want 12h", d)
+	}
+	if d := parseDuration("nonsense", time.Hour); d != time.Hour {
+		t.Fatalf("got %v, want fallback 1h", d)
 	}
 }

@@ -34,7 +34,7 @@ func (r *fakeSaleRepository) FindByID(_, _ uuid.UUID) (*Sale, error) { return ni
 
 func (r *fakeSaleRepository) List(_ uuid.UUID, _ ListFilter) ([]Sale, error) { return nil, nil }
 
-func (r *fakeSaleRepository) ConvertQuotation(_, _ uuid.UUID, target SaleType, due *time.Time, _ InventoryMover, _ CustomerCharger) (*Sale, error) {
+func (r *fakeSaleRepository) ConvertQuotation(_, _ uuid.UUID, target SaleType, due *time.Time, _ bool, _ InventoryMover, _ CustomerCharger) (*Sale, error) {
 	r.convertedTarget = target
 	r.convertedDue = due
 	if r.convertErr != nil {

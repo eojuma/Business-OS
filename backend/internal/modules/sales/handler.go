@@ -31,19 +31,21 @@ type walkInRequest struct {
 }
 
 type createSaleRequest struct {
-	CustomerID *string           `json:"customer_id"`
-	WalkIn     *walkInRequest    `json:"walk_in"`
-	SaleType   string            `json:"sale_type"`
-	Discount   int64             `json:"discount"`
-	Note       string            `json:"note"`
-	DueDate    *string           `json:"due_date"`
-	ValidUntil *string           `json:"valid_until"`
-	Items      []saleItemRequest `json:"items" binding:"required,min=1"`
+	CustomerID     *string           `json:"customer_id"`
+	WalkIn         *walkInRequest    `json:"walk_in"`
+	SaleType       string            `json:"sale_type"`
+	Discount       int64             `json:"discount"`
+	Note           string            `json:"note"`
+	DueDate        *string           `json:"due_date"`
+	ValidUntil     *string           `json:"valid_until"`
+	OverrideCredit bool              `json:"override_credit"`
+	Items          []saleItemRequest `json:"items" binding:"required,min=1"`
 }
 
 type convertQuotationRequest struct {
-	SaleType string  `json:"sale_type"`
-	DueDate  *string `json:"due_date"`
+	SaleType       string  `json:"sale_type"`
+	DueDate        *string `json:"due_date"`
+	OverrideCredit bool    `json:"override_credit"`
 }
 
 type updateStatusRequest struct {
@@ -124,6 +126,7 @@ func (h *Handler) Create(c *gin.Context) {
 		Note:           req.Note,
 		InvoiceDueDate: dueDate,
 		ValidUntil:     validUntil,
+		OverrideCredit: req.OverrideCredit,
 		Items:          items,
 	})
 	if err != nil {
@@ -134,7 +137,7 @@ func (h *Handler) Create(c *gin.Context) {
 			response.Error(c, http.StatusBadRequest, err.Error())
 		case errors.Is(err, ErrInsufficientStock):
 			response.Error(c, http.StatusBadRequest, err.Error())
-		case errors.Is(err, ErrCreditLimitExceeded), errors.Is(err, ErrInvalidSaleItem), errors.Is(err, ErrInvalidDiscount), errors.Is(err, ErrInvalidSaleType), errors.Is(err, ErrCreditNeedsCustomer), errors.Is(err, ErrCustomerResolveFailed):
+		case errors.Is(err, ErrCreditLimitExceeded), errors.Is(err, ErrCreditHold), errors.Is(err, ErrInvalidSaleItem), errors.Is(err, ErrInvalidDiscount), errors.Is(err, ErrInvalidSaleType), errors.Is(err, ErrCreditNeedsCustomer), errors.Is(err, ErrCustomerResolveFailed):
 			response.Error(c, http.StatusBadRequest, err.Error())
 		default:
 			response.Error(c, http.StatusInternalServerError, "failed to record sale")
@@ -226,6 +229,7 @@ func (h *Handler) Convert(c *gin.Context) {
 	sale, err := h.service.ConvertQuotation(id, businessID, ConvertInput{
 		SaleType:       SaleType(req.SaleType),
 		InvoiceDueDate: dueDate,
+		OverrideCredit: req.OverrideCredit,
 	})
 	if err != nil {
 		switch {
@@ -236,7 +240,7 @@ func (h *Handler) Convert(c *gin.Context) {
 		case errors.Is(err, ErrQuotationExpired):
 			response.Error(c, http.StatusConflict, err.Error())
 		case errors.Is(err, ErrNotAQuotation), errors.Is(err, ErrInvalidSaleType),
-			errors.Is(err, ErrCreditNeedsCustomer), errors.Is(err, ErrEmptySale):
+			errors.Is(err, ErrCreditNeedsCustomer), errors.Is(err, ErrEmptySale), errors.Is(err, ErrCreditHold):
 			response.Error(c, http.StatusBadRequest, err.Error())
 		case errors.Is(err, ErrInsufficientStock):
 			response.Error(c, http.StatusBadRequest, err.Error())

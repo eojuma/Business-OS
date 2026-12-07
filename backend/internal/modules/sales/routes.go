@@ -32,10 +32,13 @@ type customerAdapter struct {
 	svc customers.Service
 }
 
-func (a *customerAdapter) ChargeCreditTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64) error {
-	err := a.svc.ChargeCreditTx(tx, businessID, customerID, amount)
+func (a *customerAdapter) ChargeCreditTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64, override bool) error {
+	err := a.svc.ChargeCreditTx(tx, businessID, customerID, amount, override)
 	if errors.Is(err, customers.ErrCreditLimitExceeded) {
 		return ErrCreditLimitExceeded
+	}
+	if errors.Is(err, customers.ErrCreditHold) {
+		return ErrCreditHold
 	}
 	return err
 }

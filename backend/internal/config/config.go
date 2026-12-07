@@ -8,8 +8,10 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
@@ -66,6 +68,12 @@ type Config struct {
 
 	// EmailVerificationTTLHours bounds how long a verification link is valid.
 	EmailVerificationTTLHours int
+
+	// CreditReminderDays is the ascending dunning cadence (days past due) at
+	// which an overdue invoice triggers a reminder. CreditReminderInterval is
+	// how often the reminder sweep runs.
+	CreditReminderDays     []int
+	CreditReminderInterval time.Duration
 
 	AIProvider string
 	AIAPIKey   string
@@ -177,6 +185,9 @@ func Load() *Config {
 		SMTPTLS:      getEnvBool("SMTP_TLS", true),
 
 		EmailVerificationTTLHours: getEnvInt("EMAIL_VERIFICATION_TTL_HOURS", 24),
+
+		CreditReminderDays:     parseIntList(getEnv("CREDIT_REMINDER_DAYS", "1,7,14,30")),
+		CreditReminderInterval: parseDuration(getEnv("CREDIT_REMINDER_INTERVAL", "24h"), 24*time.Hour),
 
 		AIProvider: getEnv("AI_PROVIDER", "gemini"),
 		AIAPIKey:   getEnv("AI_API_KEY", ""),
@@ -442,6 +453,42 @@ func deriveCallbackSecret(consumerKey, consumerSecret string) string {
 	}
 	sum := sha256.Sum256([]byte("business-os:mpesa-callback:" + consumerKey + ":" + consumerSecret))
 	return hex.EncodeToString(sum[:])
+}
+
+// parseIntList parses a comma-separated list of non-negative ints, sorted and
+// de-duplicated. An empty/invalid list falls back to the default cadence.
+func parseIntList(raw string) []int {
+	parts := strings.Split(raw, ",")
+	seen := make(map[int]struct{}, len(parts))
+	out := make([]int, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 {
+			continue
+		}
+		if _, ok := seen[n]; ok {
+			continue
+		}
+		seen[n] = struct{}{}
+		out = append(out, n)
+	}
+	if len(out) == 0 {
+		return []int{1, 7, 14, 30}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// parseDuration parses a Go duration string, falling back when invalid.
+func parseDuration(raw string, fallback time.Duration) time.Duration {
+	if d, err := time.ParseDuration(strings.TrimSpace(raw)); err == nil && d > 0 {
+		return d
+	}
+	return fallback
 }
 
 func getEnvInt(key string, fallback int) int {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/businessos/backend/internal/shared/middleware"
 	"github.com/businessos/backend/internal/shared/response"
@@ -20,10 +21,12 @@ func NewHandler(service Service) *Handler {
 }
 
 type createRequest struct {
-	Name        string `json:"name" binding:"required"`
-	Phone       string `json:"phone"`
-	Email       string `json:"email"`
-	CreditLimit int64  `json:"credit_limit"` // cents
+	Name            string `json:"name" binding:"required"`
+	Phone           string `json:"phone"`
+	Email           string `json:"email"`
+	CreditLimit     int64  `json:"credit_limit"` // cents
+	CreditHold      bool   `json:"credit_hold"`
+	RemindersOptOut bool   `json:"reminders_opt_out"`
 }
 
 func (h *Handler) Create(c *gin.Context) {
@@ -40,11 +43,13 @@ func (h *Handler) Create(c *gin.Context) {
 	}
 
 	customer, err := h.service.Create(CreateInput{
-		BusinessID:  businessID,
-		Name:        req.Name,
-		Phone:       req.Phone,
-		Email:       req.Email,
-		CreditLimit: req.CreditLimit,
+		BusinessID:      businessID,
+		Name:            req.Name,
+		Phone:           req.Phone,
+		Email:           req.Email,
+		CreditLimit:     req.CreditLimit,
+		CreditHold:      req.CreditHold,
+		RemindersOptOut: req.RemindersOptOut,
 	})
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "failed to create customer")
@@ -97,10 +102,12 @@ func (h *Handler) Get(c *gin.Context) {
 }
 
 type updateRequest struct {
-	Name        *string `json:"name"`
-	Phone       *string `json:"phone"`
-	Email       *string `json:"email"`
-	CreditLimit *int64  `json:"credit_limit"`
+	Name            *string `json:"name"`
+	Phone           *string `json:"phone"`
+	Email           *string `json:"email"`
+	CreditLimit     *int64  `json:"credit_limit"`
+	CreditHold      *bool   `json:"credit_hold"`
+	RemindersOptOut *bool   `json:"reminders_opt_out"`
 }
 
 func (h *Handler) Update(c *gin.Context) {
@@ -123,10 +130,12 @@ func (h *Handler) Update(c *gin.Context) {
 	}
 
 	customer, err := h.service.Update(id, businessID, UpdateInput{
-		Name:        req.Name,
-		Phone:       req.Phone,
-		Email:       req.Email,
-		CreditLimit: req.CreditLimit,
+		Name:            req.Name,
+		Phone:           req.Phone,
+		Email:           req.Email,
+		CreditLimit:     req.CreditLimit,
+		CreditHold:      req.CreditHold,
+		RemindersOptOut: req.RemindersOptOut,
 	})
 	if err != nil {
 		if errors.Is(err, ErrCustomerNotFound) {
@@ -138,6 +147,32 @@ func (h *Handler) Update(c *gin.Context) {
 	}
 
 	response.Success(c, http.StatusOK, customer)
+}
+
+// GetAging returns the receivables aging report for the business.
+func (h *Handler) GetAging(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	asOf := time.Now().UTC()
+	if raw, provided := c.GetQuery("as_of"); provided {
+		asOf, err = time.Parse(time.RFC3339, raw)
+		asOf = asOf.UTC()
+		if err != nil || asOf.Year() < 1 || asOf.Year() > 9999 {
+			response.Error(c, http.StatusBadRequest, "as_of must be an RFC3339 timestamp")
+			return
+		}
+	}
+
+	report, err := h.service.GetAging(c.Request.Context(), businessID, asOf)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "failed to load receivables aging report")
+		return
+	}
+	response.Success(c, http.StatusOK, report)
 }
 
 func (h *Handler) ListAboveBalance(c *gin.Context) {

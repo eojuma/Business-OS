@@ -27,7 +27,7 @@ func (noopInventory) RecordMovementTx(*gorm.DB, uuid.UUID, uuid.UUID, string, in
 
 type noopCustomerCharger struct{}
 
-func (noopCustomerCharger) ChargeCreditTx(*gorm.DB, uuid.UUID, uuid.UUID, int64) error {
+func (noopCustomerCharger) ChargeCreditTx(*gorm.DB, uuid.UUID, uuid.UUID, int64, bool) error {
 	return nil
 }
 

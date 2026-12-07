@@ -7,25 +7,38 @@ import (
 )
 
 var (
-	ErrProductNotFound = errors.New("product not found")
-	ErrInvalidPrice    = errors.New("price cannot be negative")
+	ErrProductNotFound     = errors.New("product not found")
+	ErrInvalidPrice        = errors.New("price cannot be negative")
+	ErrSupplierNotFound    = errors.New("preferred supplier not found")
+	ErrInvalidReorderSetup = errors.New("reorder point and quantity cannot be negative")
 )
 
+// SupplierValidator confirms a preferred supplier belongs to the business.
+type SupplierValidator interface {
+	SupplierExists(businessID, supplierID uuid.UUID) (bool, error)
+}
+
 type CreateInput struct {
-	BusinessID uuid.UUID
-	Name       string
-	Category   string
-	Unit       string
-	Price      int64 // cents
-	SKU        string
+	BusinessID      uuid.UUID
+	Name            string
+	Category        string
+	Unit            string
+	Price           int64 // cents
+	SKU             string
+	SupplierID      *uuid.UUID
+	ReorderPoint    *int64
+	ReorderQuantity *int64
 }
 
 type UpdateInput struct {
-	Name     *string
-	Category *string
-	Unit     *string
-	Price    *int64
-	SKU      *string
+	Name            *string
+	Category        *string
+	Unit            *string
+	Price           *int64
+	SKU             *string
+	SupplierID      *uuid.UUID
+	ReorderPoint    *int64
+	ReorderQuantity *int64
 }
 
 type Service interface {
@@ -37,12 +50,35 @@ type Service interface {
 }
 
 type service struct {
-	repo Repository
+	repo      Repository
+	suppliers SupplierValidator
 }
 
 // NewService creates a new product service with the given repository.
-func NewService(repo Repository) Service {
-	return &service{repo: repo}
+func NewService(repo Repository, suppliers SupplierValidator) Service {
+	return &service{repo: repo, suppliers: suppliers}
+}
+
+// validateReorderSetup checks reorder values and that a preferred supplier, if
+// given, belongs to the business.
+func (s *service) validateReorderSetup(businessID uuid.UUID, supplierID *uuid.UUID, reorderPoint, reorderQuantity *int64) error {
+	if (reorderPoint != nil && *reorderPoint < 0) || (reorderQuantity != nil && *reorderQuantity < 0) {
+		return ErrInvalidReorderSetup
+	}
+	if supplierID == nil {
+		return nil
+	}
+	if s.suppliers == nil {
+		return ErrSupplierNotFound
+	}
+	ok, err := s.suppliers.SupplierExists(businessID, *supplierID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrSupplierNotFound
+	}
+	return nil
 }
 
 // Create creates a new product with the given input.
@@ -50,14 +86,20 @@ func (s *service) Create(input CreateInput) (*Product, error) {
 	if input.Price < 0 {
 		return nil, ErrInvalidPrice
 	}
+	if err := s.validateReorderSetup(input.BusinessID, input.SupplierID, input.ReorderPoint, input.ReorderQuantity); err != nil {
+		return nil, err
+	}
 
 	p := &Product{
-		BusinessID: input.BusinessID,
-		Name:       input.Name,
-		Category:   input.Category,
-		Unit:       input.Unit,
-		Price:      input.Price,
-		SKU:        input.SKU,
+		BusinessID:      input.BusinessID,
+		Name:            input.Name,
+		Category:        input.Category,
+		Unit:            input.Unit,
+		Price:           input.Price,
+		SKU:             input.SKU,
+		SupplierID:      input.SupplierID,
+		ReorderPoint:    input.ReorderPoint,
+		ReorderQuantity: input.ReorderQuantity,
 	}
 
 	if err := s.repo.Create(p); err != nil {
@@ -104,6 +146,18 @@ func (s *service) Update(id, businessID uuid.UUID, input UpdateInput) (*Product,
 	}
 	if input.SKU != nil {
 		p.SKU = *input.SKU
+	}
+	if err := s.validateReorderSetup(businessID, input.SupplierID, input.ReorderPoint, input.ReorderQuantity); err != nil {
+		return nil, err
+	}
+	if input.SupplierID != nil {
+		p.SupplierID = input.SupplierID
+	}
+	if input.ReorderPoint != nil {
+		p.ReorderPoint = input.ReorderPoint
+	}
+	if input.ReorderQuantity != nil {
+		p.ReorderQuantity = input.ReorderQuantity
 	}
 
 	if err := s.repo.Update(p); err != nil {

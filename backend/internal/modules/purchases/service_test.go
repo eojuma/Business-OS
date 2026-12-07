@@ -1,6 +1,7 @@
 package purchases
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
@@ -33,6 +34,12 @@ func (r *testRepository) Update(uuid.UUID, uuid.UUID, uuid.UUID, int64, string, 
 	return nil, nil
 }
 func (r *testRepository) Delete(uuid.UUID, uuid.UUID) error { return nil }
+func (r *testRepository) CreateReorderDraft(uuid.UUID, uuid.UUID, []PurchaseLineItem, json.RawMessage) (*Purchase, error) {
+	return nil, nil
+}
+func (r *testRepository) SuppliersWithOpenDraft(uuid.UUID) (map[uuid.UUID]bool, error) {
+	return nil, nil
+}
 
 func TestCreateCalculatesPurchaseTotal(t *testing.T) {
 	repo := &testRepository{}

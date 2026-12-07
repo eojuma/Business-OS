@@ -1,6 +1,7 @@
 package purchases
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -34,6 +35,8 @@ type Repository interface {
 	ListPaginated(businessID uuid.UUID, page, limit int, status *string, supplierID *uuid.UUID, dateFrom *string, dateTo *string, poNumber *string) ([]Purchase, int64, error)
 	Update(id, businessID uuid.UUID, supplierID uuid.UUID, amountPaid int64, note string, expectedAt *time.Time, items []PurchaseLineItem) (*Purchase, error)
 	Delete(id, businessID uuid.UUID) error
+	CreateReorderDraft(businessID, supplierID uuid.UUID, items []PurchaseLineItem, snapshot json.RawMessage) (*Purchase, error)
+	SuppliersWithOpenDraft(businessID uuid.UUID) (map[uuid.UUID]bool, error)
 }
 
 type repository struct{ db *gorm.DB }
@@ -69,41 +72,88 @@ func (r *repository) Create(purchase *Purchase, items []PurchaseLineItem) error 
 	// Reserve the PO number in the same transaction as the insert so a failed
 	// create does not consume a sequence.
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		// Lock the supplier row for the duration of the insert so purchase
-		// creation serializes with supplier archiving. Soft deletion keeps the
-		// row, so the foreign key alone would admit purchases that reference
-		// an archived supplier.
-		var supplier suppliers.Supplier
-		err := tx.Clauses(clause.Locking{Strength: lockForUpdate}).
-			Where("id = ? AND business_id = ? AND deleted_at IS NULL", purchase.SupplierID, purchase.BusinessID).
-			First(&supplier).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return suppliers.ErrSupplierNotFound
-		}
-		if err != nil {
-			return err
-		}
-		if err := validateProductsTx(tx, purchase.BusinessID, items); err != nil {
-			return err
-		}
-
-		poNumber, err := nextPONumberTx(tx, purchase.BusinessID, time.Now().Year())
-		if err != nil {
-			return err
-		}
-		purchase.PONumber = poNumber
-		if err := tx.Create(purchase).Error; err != nil {
-			return err
-		}
-		for i := range items {
-			items[i].PurchaseID = purchase.ID
-		}
-		if err := tx.Create(&items).Error; err != nil {
-			return err
-		}
-		purchase.Items = items
-		return nil
+		return insertPurchaseTx(tx, purchase, items)
 	})
+}
+
+// insertPurchaseTx assigns a PO number and creates the purchase and its lines
+// inside the caller's transaction.
+func insertPurchaseTx(tx *gorm.DB, purchase *Purchase, items []PurchaseLineItem) error {
+	// Lock the supplier row for the duration of the insert so purchase
+	// creation serializes with supplier archiving. Soft deletion keeps the
+	// row, so the foreign key alone would admit purchases that reference
+	// an archived supplier.
+	var supplier suppliers.Supplier
+	err := tx.Clauses(clause.Locking{Strength: lockForUpdate}).
+		Where("id = ? AND business_id = ? AND deleted_at IS NULL", purchase.SupplierID, purchase.BusinessID).
+		First(&supplier).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return suppliers.ErrSupplierNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if err := validateProductsTx(tx, purchase.BusinessID, items); err != nil {
+		return err
+	}
+
+	poNumber, err := nextPONumberTx(tx, purchase.BusinessID, time.Now().Year())
+	if err != nil {
+		return err
+	}
+	purchase.PONumber = poNumber
+	if err := tx.Create(purchase).Error; err != nil {
+		return err
+	}
+	for i := range items {
+		items[i].PurchaseID = purchase.ID
+	}
+	if err := tx.Create(&items).Error; err != nil {
+		return err
+	}
+	purchase.Items = items
+	return nil
+}
+
+// CreateReorderDraft creates an automated draft purchase for a supplier and
+// records the stock snapshot that triggered it.
+func (r *repository) CreateReorderDraft(businessID, supplierID uuid.UUID, items []PurchaseLineItem, snapshot json.RawMessage) (*Purchase, error) {
+	var total int64
+	for i := range items {
+		items[i].Subtotal = items[i].Quantity * items[i].UnitCost
+		total += items[i].Subtotal
+	}
+	purchase := &Purchase{
+		BusinessID:      businessID,
+		SupplierID:      supplierID,
+		Status:          "draft",
+		Source:          "reorder",
+		TotalAmount:     total,
+		ReorderSnapshot: snapshot,
+	}
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		return insertPurchaseTx(tx, purchase, items)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return purchase, nil
+}
+
+// SuppliersWithOpenDraft returns the suppliers that already have a draft
+// purchase, so automated reordering can skip them.
+func (r *repository) SuppliersWithOpenDraft(businessID uuid.UUID) (map[uuid.UUID]bool, error) {
+	var ids []uuid.UUID
+	if err := r.db.Model(&Purchase{}).
+		Where("business_id = ? AND status = ?", businessID, "draft").
+		Pluck("supplier_id", &ids).Error; err != nil {
+		return nil, err
+	}
+	open := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		open[id] = true
+	}
+	return open, nil
 }
 
 // formatPONumber renders PO-{year}-{sequence padded to at least four digits}.

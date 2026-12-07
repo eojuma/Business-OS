@@ -70,6 +70,9 @@ func TestForRoute(t *testing.T) {
 		{"DELETE", "/api/v1/products/:id", ProductDelete, true},
 		{"GET", "/api/v1/notifications/unread-count", NotificationRead, true},
 		{"POST", "/api/v1/sales", SalesCreate, true},
+		{"POST", "/api/v1/sales/:id/convert", SalesCreate, true},
+		{"PATCH", "/api/v1/sales/:id/status", SalesCreate, true},
+		{"GET", "/api/v1/sales", SalesRead, true},
 		{"GET", "/api/v1/not-a-route", "", false},
 		{"POST", "/api/v1/finance/summary", "", false},
 	}

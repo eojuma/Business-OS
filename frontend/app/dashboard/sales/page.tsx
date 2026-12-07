@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { PageHeader, formatMoney } from "@/components/app-shell";
+import { QuotationsPanel } from "@/components/quotations-panel";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { QRCodeSVG } from "qrcode.react";
@@ -44,6 +45,7 @@ interface RecordedSale {
   total_amount: number;
   discount: number;
   created_at: string;
+  valid_until?: string;
   line_items?: { product_id: string; quantity: number; unit_price: number; subtotal: number }[];
   invoice?: { invoice_number: string; due_date: string };
 }
@@ -58,6 +60,8 @@ const SALE_TYPE_LABEL: Record<SaleType, string> = {
 export default function SalesPage() {
   const { can } = usePermissions();
   const canCreate = can(PERMISSIONS.salesCreate);
+  const canRead = can(PERMISSIONS.salesRead);
+  const [tab, setTab] = useState<"sale" | "quotations">(can(PERMISSIONS.salesCreate) ? "sale" : "quotations");
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [business, setBusiness] = useState<Business | null>(null);
@@ -202,12 +206,39 @@ export default function SalesPage() {
     }
   }
 
-  if (!canCreate) return <div className="panel p-6 text-sm text-muted">Your role does not have access to record sales.</div>;
-  if (loading) return <main className="p-8">Loading...</main>;
+  if (!canCreate && !canRead) return <div className="panel p-6 text-sm text-muted">Your role does not have access to sales.</div>;
+  if (loading && canCreate) return <main className="p-8">Loading...</main>;
   if (error) return <main className="p-8 text-danger">{error}</main>;
 
   if (receipt) {
     return <ReceiptView receipt={receipt} business={business} customer={receiptCustomer} products={productById} onNew={() => setReceipt(null)} />;
+  }
+
+  const tabs = (
+    <div className="mb-5 flex gap-2">
+      {canCreate && (
+        <button type="button" onClick={() => setTab("sale")} className={tab === "sale" ? "btn-primary" : "btn-secondary"}>
+          Record sale
+        </button>
+      )}
+      <button type="button" onClick={() => setTab("quotations")} className={tab === "quotations" ? "btn-primary" : "btn-secondary"}>
+        Quotations
+      </button>
+    </div>
+  );
+
+  if (tab === "quotations") {
+    return (
+      <>
+        <PageHeader
+          eyebrow="Operations"
+          title="Quotations"
+          description="Issue quotes, track their validity, and convert accepted ones into invoices."
+        />
+        {tabs}
+        <QuotationsPanel />
+      </>
+    );
   }
 
   return (
@@ -217,6 +248,7 @@ export default function SalesPage() {
         title="Record a sale"
         description="Search products, choose how the sale is settled, and issue a receipt."
       />
+      {tabs}
 
       <form onSubmit={handleSubmit} className="grid gap-6 xl:grid-cols-[1.4fr_.6fr]">
         <section className="panel space-y-5 p-5">
@@ -515,7 +547,13 @@ function ReceiptView({
           <div className="text-right">
             <p className="text-xs uppercase text-muted">Total</p>
             <p className="text-2xl font-bold">{formatMoney(receipt.total_amount)}</p>
-            {type === "quotation" && <p className="mt-1 text-xs text-subtle">Quotation valid for 14 days</p>}
+            {type === "quotation" && (
+              <p className="mt-1 text-xs text-subtle">
+                {receipt.valid_until
+                  ? `Valid until ${new Date(receipt.valid_until).toLocaleDateString("en-KE", { year: "numeric", month: "short", day: "numeric" })}`
+                  : "Quotation valid for 14 days"}
+              </p>
+            )}
             {type === "credit" && <p className="mt-1 text-xs text-subtle">Charged to customer account</p>}
             {receipt.invoice && <p className="mt-1 text-xs text-subtle">Invoice {receipt.invoice.invoice_number}</p>}
           </div>

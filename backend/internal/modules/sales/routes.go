@@ -73,6 +73,8 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		group.POST("", handler.Create)
 		group.GET("", handler.List)
 		group.GET("/:id", handler.Get)
+		group.POST("/:id/convert", handler.Convert)
+		group.PATCH("/:id/status", handler.UpdateStatus)
 	}
 }
 

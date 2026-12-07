@@ -109,17 +109,32 @@ type SalesTrendReader interface {
 type ExpenseReader interface {
 	PurchaseTotal(businessID uuid.UUID, from, to time.Time) (int64, error)
 	PurchaseBySupplier(businessID uuid.UUID, from, to time.Time) ([]purchases.SupplierSpend, error)
-	OnTimeDeliveryRate(businessID uuid.UUID, supplierID *uuid.UUID, from, to time.Time) (float64, error)
+}
+
+// OpenInvoiceInfo is one unsettled invoice, used to build receivables aging.
+type OpenInvoiceInfo struct {
+	Remaining int64
+	DueDate   time.Time
+}
+
+// InvoiceReader is read-only: it lists open invoices but never records payments.
+type InvoiceReader interface {
+	OpenInvoices(businessID uuid.UUID) ([]OpenInvoiceInfo, error)
 }
 
 type AgingSummary struct {
-	TotalOverdue   int64
-	Current        int64
-	Days1_30       int64
-	Days31_60      int64
-	Days61_90      int64
-	Days90Plus     int64
-	CollectionRate float64
+	TotalOutstanding int64
+	Current          int64
+	CurrentCount     int64
+	Days1_30         int64
+	Days1_30Count    int64
+	Days31_60        int64
+	Days31_60Count   int64
+	Days61_90        int64
+	Days61_90Count   int64
+	Days90Plus       int64
+	Days90PlusCount  int64
+	InvoiceCount     int64
 }
 
 // Message is one prior turn, sent by the frontend so the assistant can resolve
@@ -160,6 +175,7 @@ type service struct {
 	payables    PayablesReader
 	salesTrend  SalesTrendReader
 	expenses    ExpenseReader
+	invoices    InvoiceReader
 }
 
 func NewService(
@@ -172,6 +188,7 @@ func NewService(
 	payables PayablesReader,
 	salesTrend SalesTrendReader,
 	expenses ExpenseReader,
+	invoices InvoiceReader,
 ) Service {
 	return &service{
 		ai:          ai,
@@ -183,6 +200,7 @@ func NewService(
 		payables:    payables,
 		salesTrend:  salesTrend,
 		expenses:    expenses,
+		invoices:    invoices,
 	}
 }
 
@@ -264,7 +282,7 @@ func (s *service) Interpret(businessID uuid.UUID, text string, history []Message
 	if intent == intentRecordSale {
 		return s.previewSale(businessID, parsed)
 	}
-	return s.answerQuestion(businessID, intent, parsed.ProductName, parsed.DateFrom, parsed.DateTo)
+	return s.answerQuestion(businessID, intent, parsed.ProductName, parsed.DateFrom, parsed.DateTo, history)
 }
 
 // previewSale is the only path that can lead to a write, and only after the
@@ -309,7 +327,7 @@ func (s *service) previewSale(businessID uuid.UUID, parsed *parsedMessage) (*Pre
 
 // answerQuestion answers from data the code computes. The LLM only chooses the
 // intent; it never supplies the numbers and never writes anything.
-func (s *service) answerQuestion(businessID uuid.UUID, intent, productName, dateFromStr, dateToStr string) (*Preview, error) {
+func (s *service) answerQuestion(businessID uuid.UUID, intent, productName, dateFromStr, dateToStr string, history []Message) (*Preview, error) {
 	from, to, err := parseDateRange(dateFromStr, dateToStr)
 	if err != nil {
 		return answer(fmt.Sprintf("I couldn't understand the date range: %v. Try something like \"Jan 2024 to Mar 2024\" or \"last quarter\".", err)), nil
@@ -317,7 +335,7 @@ func (s *service) answerQuestion(businessID uuid.UUID, intent, productName, date
 
 	switch intent {
 	case intentProductStock:
-		p, notFound, err := s.resolveProduct(businessID, productName)
+		p, notFound, err := s.resolveProduct(businessID, productName, history)
 		if err != nil || notFound != nil {
 			return notFound, err
 		}
@@ -339,7 +357,7 @@ func (s *service) answerQuestion(businessID uuid.UUID, intent, productName, date
 		return answer(fmt.Sprintf("You have %d %s in stock across %d product(s).", total, pluralize("unit", total), len(products))), nil
 
 	case intentProductPrice:
-		p, notFound, err := s.resolveProduct(businessID, productName)
+		p, notFound, err := s.resolveProduct(businessID, productName, history)
 		if err != nil || notFound != nil {
 			return notFound, err
 		}
@@ -521,10 +539,10 @@ func (s *service) answerQuestion(businessID uuid.UUID, intent, productName, date
 		return s.answerMargins(businessID, from, to)
 
 	case intentSupplierPerformance:
-		return s.answerSupplierPerformance(businessID, from, to, productName)
+		return s.answerSupplierPerformance(businessID, from, to, productName, history)
 
 	case intentSupplierSpend:
-		return s.answerSupplierSpend(businessID, from, to, productName)
+		return s.answerSupplierSpend(businessID, from, to, productName, history)
 
 	case intentReceivablesAging:
 		return s.answerReceivablesAging(businessID)
@@ -561,7 +579,7 @@ func answer(message string) *Preview {
 
 // resolveProduct finds the single product matching a name. When it cannot, it
 // returns a ready-to-send answer explaining why instead of an error.
-func (s *service) resolveProduct(businessID uuid.UUID, name string) (*ProductInfo, *Preview, error) {
+func (s *service) resolveProduct(businessID uuid.UUID, name string, history []Message) (*ProductInfo, *Preview, error) {
 	products, err := s.products.List(businessID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load products: %w", err)
@@ -569,11 +587,19 @@ func (s *service) resolveProduct(businessID uuid.UUID, name string) (*ProductInf
 
 	if strings.TrimSpace(name) == "" {
 		// Follow-ups like "what is the price of each?" carry no product name.
-		// If there is only one product, that is unambiguous.
-		if len(products) == 1 {
-			return &products[0], nil, nil
+		// First try to recover one named earlier in the conversation.
+		names := make([]string, len(products))
+		for i, p := range products {
+			names[i] = p.Name
 		}
-		return nil, answer("Which product do you mean? Try naming it, like \"cement\"."), nil
+		if resolved := resolveFromHistory(history, names); resolved != "" {
+			name = resolved
+		} else if len(products) == 1 {
+			// With only one product, "it"/"each" is unambiguous.
+			return &products[0], nil, nil
+		} else {
+			return nil, answer("Which product do you mean? Try naming it, like \"cement\"."), nil
+		}
 	}
 
 	matches := matchProducts(products, name)
@@ -585,6 +611,24 @@ func (s *service) resolveProduct(businessID uuid.UUID, name string) (*ProductInf
 	default:
 		return nil, answer(fmt.Sprintf("That matches more than one product: %s. Be more specific.", joinProductNames(matches))), nil
 	}
+}
+
+// resolveFromHistory scans recent turns (newest first) for a candidate name and
+// returns the first one mentioned. It backs deterministic follow-up handling so
+// answers do not depend solely on the model re-extracting the entity.
+func resolveFromHistory(history []Message, candidates []string) string {
+	for i := len(history) - 1; i >= 0; i-- {
+		text := strings.ToLower(history[i].Text)
+		for _, candidate := range candidates {
+			if candidate == "" {
+				continue
+			}
+			if strings.Contains(text, strings.ToLower(candidate)) {
+				return candidate
+			}
+		}
+	}
+	return ""
 }
 
 func classifyPrompt(text string, history []Message) string {
@@ -618,10 +662,10 @@ func classifyPrompt(text string, history []Message) string {
 - forecast: asking for a simple sales projection based on recent trends.
 - unknown: anything else.
 
-For product_name, return only the product noun (for example "cement"), never units or quantities.
+For product_name, return only the product noun (for example "cement"), never units or quantities. For supplier_performance and supplier_spend, put the supplier name in product_name instead.
 For total_stock, product_count, category_count and low_stock, leave product_name empty.
-If the owner's message is a follow-up about a product named earlier, put that product in product_name.
-For date_from and date_to, use ISO format (YYYY-MM-DD) or empty string if not specified. Infer relative dates: "last month" = first to last day of previous month, "this quarter" = current quarter, "past 6 months" = 6 months ago to today.`)
+If the owner's message is a follow-up about a product or supplier named earlier ("it", "them", "that one", "the same one"), put that name in product_name using the conversation below.
+For date_from and date_to, use ISO format (YYYY-MM-DD) or empty string if not specified. Infer relative dates: "last month" = first to last day of previous month, "this quarter" = current quarter, "past 6 months" = 6 months ago to today. If the owner refers to a period already discussed ("same period", "that range"), reuse its dates from the conversation.`)
 
 	if len(history) > 0 {
 		b.WriteString("\n\nRecent conversation, oldest first (use it to resolve \"each\", \"it\" or \"that one\"):\n")
@@ -849,8 +893,22 @@ func parseDateRange(fromStr, toStr string) (time.Time, time.Time, error) {
 	return from, to, nil
 }
 
+// granularityFor picks a bucket size that keeps a series readable for the span.
+func granularityFor(from, to time.Time) string {
+	days := int(to.Sub(from).Hours() / 24)
+	switch {
+	case days <= 14:
+		return "day"
+	case days <= 120:
+		return "week"
+	default:
+		return "month"
+	}
+}
+
 func (s *service) answerSalesTrend(businessID uuid.UUID, from, to time.Time) (*Preview, error) {
-	series, err := s.salesTrend.SalesSeries(businessID, from, to, "day")
+	granularity := granularityFor(from, to)
+	series, err := s.salesTrend.SalesSeries(businessID, from, to, granularity)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load sales trend: %w", err)
 	}
@@ -865,10 +923,20 @@ func (s *service) answerSalesTrend(businessID uuid.UUID, from, to time.Time) (*P
 		totalProfit += p.Profit
 	}
 
+	growth := ""
+	if len(series) >= 2 {
+		first, last := series[0], series[len(series)-1]
+		growth = fmt.Sprintf("\nGrowth: revenue %+.1f%%, units %+.1f%% (%s → %s)",
+			pctChange(first.Revenue, last.Revenue),
+			pctChange(first.Units, last.Units),
+			first.Period, last.Period,
+		)
+	}
+
 	return answer(fmt.Sprintf(
-		"Sales trend %s to %s:\nRevenue: %s\nUnits sold: %d\nProfit: %s\n%d data points.",
-		from.Format("2006-01-02"), to.Format("2006-01-02"),
-		money(totalRevenue), totalUnits, money(totalProfit), len(series),
+		"Sales trend %s to %s (per %s):\nRevenue: %s\nUnits sold: %d\nProfit: %s\n%d data points.%s",
+		from.Format("2006-01-02"), to.Format("2006-01-02"), granularity,
+		money(totalRevenue), totalUnits, money(totalProfit), len(series), growth,
 	)), nil
 }
 
@@ -891,10 +959,10 @@ func (s *service) answerSalesComparison(businessID uuid.UUID, from, to time.Time
 		"Comparison: %s–%s vs %s–%s\nRevenue: %s → %s (%+.1f%%)\nUnits: %d → %d (%+.1f%%)\nProfit: %s → %s (%+.1f%%)\nMargin: %.1f%% → %.1f%%",
 		from.Format("2006-01-02"), to.Format("2006-01-02"),
 		prevFrom.Format("2006-01-02"), prevTo.Format("2006-01-02"),
-		money(p1.Revenue), money(p2.Revenue), revChange,
-		p1.Units, p2.Units, unitChange,
-		money(p1.Profit), money(p2.Profit), profChange,
-		p1.Margin, p2.Margin,
+		money(p2.Revenue), money(p1.Revenue), revChange,
+		p2.Units, p1.Units, unitChange,
+		money(p2.Profit), money(p1.Profit), profChange,
+		p2.Margin, p1.Margin,
 	)), nil
 }
 
@@ -954,29 +1022,40 @@ func (s *service) answerMargins(businessID uuid.UUID, from, to time.Time) (*Prev
 	return answer("Margins by product:\n" + strings.Join(parts, "\n")), nil
 }
 
-func (s *service) answerSupplierPerformance(businessID uuid.UUID, from, to time.Time, supplierName string) (*Preview, error) {
+func (s *service) answerSupplierPerformance(businessID uuid.UUID, from, to time.Time, supplierName string, history []Message) (*Preview, error) {
 	spend, err := s.expenses.PurchaseBySupplier(businessID, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load supplier spend: %w", err)
 	}
 
+	if len(spend) == 0 {
+		return answer(fmt.Sprintf("No supplier data between %s and %s.", from.Format("2006-01-02"), to.Format("2006-01-02"))), nil
+	}
+
+	if strings.TrimSpace(supplierName) == "" {
+		names := make([]string, len(spend))
+		for i, sp := range spend {
+			names[i] = sp.SupplierName
+		}
+		supplierName = resolveFromHistory(history, names)
+	}
+
+	if strings.TrimSpace(supplierName) == "" {
+		return answer("Supplier performance " + from.Format("2006-01-02") + " to " + to.Format("2006-01-02") + ":\n" + formatSupplierSpend(spend)), nil
+	}
+
 	var target *purchases.SupplierSpend
-	for _, s := range spend {
-		if strings.EqualFold(s.SupplierName, supplierName) || strings.Contains(strings.ToLower(s.SupplierName), strings.ToLower(supplierName)) {
-			target = &s
+	query := strings.ToLower(strings.TrimSpace(supplierName))
+	for i := range spend {
+		if strings.EqualFold(spend[i].SupplierName, supplierName) || strings.Contains(strings.ToLower(spend[i].SupplierName), query) {
+			target = &spend[i]
 			break
 		}
 	}
 
 	if target == nil {
-		if len(spend) == 0 {
-			return answer(fmt.Sprintf("No supplier data between %s and %s.", from.Format("2006-01-02"), to.Format("2006-01-02"))), nil
-		}
-		names := make([]string, len(spend))
-		for i, s := range spend {
-			names[i] = fmt.Sprintf("%s (%s, %d orders, %.0f%% on-time)", s.SupplierName, money(s.Amount), s.OrderCount, s.OnTimeRate*100)
-		}
-		return answer("Available suppliers:\n" + strings.Join(names, "\n")), nil
+		return answer(fmt.Sprintf("No supplier matched %q between %s and %s.\nSuppliers with activity:\n%s",
+			supplierName, from.Format("2006-01-02"), to.Format("2006-01-02"), formatSupplierSpend(spend))), nil
 	}
 
 	return answer(fmt.Sprintf(
@@ -986,33 +1065,78 @@ func (s *service) answerSupplierPerformance(businessID uuid.UUID, from, to time.
 	)), nil
 }
 
-func (s *service) answerSupplierSpend(businessID uuid.UUID, from, to time.Time, supplierName string) (*Preview, error) {
-	return s.answerSupplierPerformance(businessID, from, to, supplierName)
+// formatSupplierSpend renders one line per supplier, ranked by spend.
+func formatSupplierSpend(spend []purchases.SupplierSpend) string {
+	lines := make([]string, len(spend))
+	for i, s := range spend {
+		lines[i] = fmt.Sprintf("%s: %s, %d orders, %.0f%% on-time, %s outstanding",
+			s.SupplierName, money(s.Amount), s.OrderCount, s.OnTimeRate*100, money(s.Outstanding))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *service) answerSupplierSpend(businessID uuid.UUID, from, to time.Time, supplierName string, history []Message) (*Preview, error) {
+	return s.answerSupplierPerformance(businessID, from, to, supplierName, history)
 }
 
 func (s *service) answerReceivablesAging(businessID uuid.UUID) (*Preview, error) {
-	debtors, err := s.receivables.Debtors(businessID)
+	open, err := s.invoices.OpenInvoices(businessID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to load debtors: %w", err)
+		return nil, fmt.Errorf("failed to load open invoices: %w", err)
 	}
-
-	var totalOverdue int64
-	for _, d := range debtors {
-		totalOverdue += d.Balance
-	}
-
-	if len(debtors) == 0 {
+	if len(open) == 0 {
 		return answer("No outstanding receivables."), nil
 	}
 
-	parts := make([]string, len(debtors))
-	for i, d := range debtors {
-		parts[i] = fmt.Sprintf("%s: %s", d.Name, money(d.Balance))
+	now := time.Now()
+	var a AgingSummary
+	for _, inv := range open {
+		a.TotalOutstanding += inv.Remaining
+		a.InvoiceCount++
+		days := int(now.Sub(inv.DueDate).Hours() / 24)
+		switch {
+		case days <= 0:
+			a.Current += inv.Remaining
+			a.CurrentCount++
+		case days <= 30:
+			a.Days1_30 += inv.Remaining
+			a.Days1_30Count++
+		case days <= 60:
+			a.Days31_60 += inv.Remaining
+			a.Days31_60Count++
+		case days <= 90:
+			a.Days61_90 += inv.Remaining
+			a.Days61_90Count++
+		default:
+			a.Days90Plus += inv.Remaining
+			a.Days90PlusCount++
+		}
+	}
+
+	overdue := a.Days1_30 + a.Days31_60 + a.Days61_90 + a.Days90Plus
+	overdueCount := a.Days1_30Count + a.Days31_60Count + a.Days61_90Count + a.Days90PlusCount
+	collection := 0.0
+	if a.TotalOutstanding > 0 {
+		collection = float64(a.TotalOutstanding-overdue) / float64(a.TotalOutstanding) * 100
 	}
 
 	return answer(fmt.Sprintf(
-		"Receivables aging:\nTotal overdue: %s\n%d customer(s) owe:\n%s",
-		money(totalOverdue), len(debtors), strings.Join(parts, "\n"),
+		"Receivables aging (%d open invoice(s)):\n"+
+			"Current (not yet due): %s across %d\n"+
+			"1-30 days overdue: %s across %d\n"+
+			"31-60 days overdue: %s across %d\n"+
+			"61-90 days overdue: %s across %d\n"+
+			"90+ days overdue: %s across %d\n"+
+			"Overdue total: %s across %d\n"+
+			"Outstanding total: %s\nOn-time share: %.1f%%",
+		a.InvoiceCount,
+		money(a.Current), a.CurrentCount,
+		money(a.Days1_30), a.Days1_30Count,
+		money(a.Days31_60), a.Days31_60Count,
+		money(a.Days61_90), a.Days61_90Count,
+		money(a.Days90Plus), a.Days90PlusCount,
+		money(overdue), overdueCount,
+		money(a.TotalOutstanding), collection,
 	)), nil
 }
 

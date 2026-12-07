@@ -72,7 +72,6 @@ type Service interface {
 	Delete(id, businessID uuid.UUID) error
 	PurchaseTotal(businessID uuid.UUID, from, to time.Time) (int64, error)
 	PurchaseBySupplier(businessID uuid.UUID, from, to time.Time) ([]SupplierSpend, error)
-	OnTimeDeliveryRate(businessID uuid.UUID, supplierID *uuid.UUID, from, to time.Time) (float64, error)
 }
 
 type service struct {
@@ -182,8 +181,4 @@ func (s *service) PurchaseTotal(businessID uuid.UUID, from, to time.Time) (int64
 
 func (s *service) PurchaseBySupplier(businessID uuid.UUID, from, to time.Time) ([]SupplierSpend, error) {
 	return s.repo.PurchaseBySupplier(businessID, from, to)
-}
-
-func (s *service) OnTimeDeliveryRate(businessID uuid.UUID, supplierID *uuid.UUID, from, to time.Time) (float64, error) {
-	return s.repo.OnTimeDeliveryRate(businessID, supplierID, from, to)
 }

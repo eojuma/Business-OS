@@ -24,6 +24,10 @@ const suggestions = [
   { label: "Profit today", prompt: "what's my profit today?" },
   { label: "Low stock", prompt: "which products are low on stock?" },
   { label: "Who owes me?", prompt: "who owes me money?" },
+  { label: "Sales trend", prompt: "show my sales trend for the last 6 months" },
+  { label: "Financial health", prompt: "how is my financial health this quarter?" },
+  { label: "Supplier performance", prompt: "how are my suppliers performing?" },
+  { label: "Receivables aging", prompt: "what is my receivables aging?" },
 ];
 
 export default function AssistantPage() {

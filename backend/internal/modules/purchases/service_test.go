@@ -37,9 +37,6 @@ func (r *testRepository) PurchaseTotal(uuid.UUID, time.Time, time.Time) (int64, 
 func (r *testRepository) PurchaseBySupplier(uuid.UUID, time.Time, time.Time) ([]SupplierSpend, error) {
 	return nil, nil
 }
-func (r *testRepository) OnTimeDeliveryRate(uuid.UUID, *uuid.UUID, time.Time, time.Time) (float64, error) {
-	return 0, nil
-}
 
 func TestCreateCalculatesPurchaseTotal(t *testing.T) {
 	repo := &testRepository{}

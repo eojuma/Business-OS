@@ -9,6 +9,7 @@ import (
 	"github.com/businessos/backend/internal/modules/analytics"
 	"github.com/businessos/backend/internal/modules/customers"
 	"github.com/businessos/backend/internal/modules/inventory"
+	"github.com/businessos/backend/internal/modules/invoices"
 	"github.com/businessos/backend/internal/modules/notifications"
 	"github.com/businessos/backend/internal/modules/products"
 	"github.com/businessos/backend/internal/modules/purchases"
@@ -216,8 +217,25 @@ func (a *expenseAdapter) PurchaseBySupplier(businessID uuid.UUID, from, to time.
 	return a.svc.PurchaseBySupplier(businessID, from, to)
 }
 
-func (a *expenseAdapter) OnTimeDeliveryRate(businessID uuid.UUID, supplierID *uuid.UUID, from, to time.Time) (float64, error) {
-	return a.svc.OnTimeDeliveryRate(businessID, supplierID, from, to)
+// invoiceAdapter wraps the invoice repository to expose unsettled invoices for
+// receivables aging. It is read-only.
+type invoiceAdapter struct {
+	repo invoices.Repository
+}
+
+func (a *invoiceAdapter) OpenInvoices(businessID uuid.UUID) ([]OpenInvoiceInfo, error) {
+	list, err := a.repo.ListOpen(businessID)
+	if err != nil {
+		return nil, err
+	}
+	infos := make([]OpenInvoiceInfo, 0, len(list))
+	for _, inv := range list {
+		infos = append(infos, OpenInvoiceInfo{
+			Remaining: inv.RemainingBalance,
+			DueDate:   inv.DueDate,
+		})
+	}
+	return infos, nil
 }
 
 func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
@@ -244,8 +262,9 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	payablesReader := &payablesAdapter{repo: suppliersRepo}
 	salesTrendReader := &salesTrendAdapter{svc: analytics.NewService(analytics.NewRepository(db))}
 	expenseReader := &expenseAdapter{svc: purchasesSvc}
+	invoiceReader := &invoiceAdapter{repo: invoices.NewRepository(db)}
 
-	svc := NewService(ai, productLister, saleCreator, analyticsReader, inventoryReader, receivablesReader, payablesReader, salesTrendReader, expenseReader)
+	svc := NewService(ai, productLister, saleCreator, analyticsReader, inventoryReader, receivablesReader, payablesReader, salesTrendReader, expenseReader, invoiceReader)
 	handler := NewHandler(svc)
 
 	group := rg.Group("/assistant")

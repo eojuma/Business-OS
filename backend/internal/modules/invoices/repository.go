@@ -41,6 +41,7 @@ type ListFilter struct {
 type Repository interface {
 	FindByID(id, businessID uuid.UUID) (*Invoice, error)
 	List(businessID uuid.UUID, filter ListFilter, now time.Time) ([]Invoice, int64, error)
+	ListOpen(businessID uuid.UUID) ([]Invoice, error)
 	RecordPayment(id, businessID uuid.UUID, payment *InvoicePayment) (*Invoice, error)
 	ListPayments(id, businessID uuid.UUID) ([]InvoicePayment, error)
 }
@@ -181,6 +182,25 @@ func (r *repository) List(businessID uuid.UUID, filter ListFilter, now time.Time
 		invoices[i].Compute(now)
 	}
 	return invoices, total, nil
+}
+
+// ListOpen returns every non-paid invoice for the business with derived
+// balances computed. It is unpaginated, intended for aggregate reads such as
+// receivables aging.
+func (r *repository) ListOpen(businessID uuid.UUID) ([]Invoice, error) {
+	now := time.Now()
+	var invoices []Invoice
+	err := r.db.Model(&Invoice{}).
+		Where("business_id = ? AND status <> ?", businessID, StatusPaid).
+		Order("due_date asc").
+		Find(&invoices).Error
+	if err != nil {
+		return nil, err
+	}
+	for i := range invoices {
+		invoices[i].Compute(now)
+	}
+	return invoices, nil
 }
 
 // RecordPayment applies a payment atomically, then recomputes the invoice

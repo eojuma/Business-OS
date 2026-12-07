@@ -34,6 +34,9 @@ type Repository interface {
 	ListPaginated(businessID uuid.UUID, page, limit int, status *string, supplierID *uuid.UUID, dateFrom *string, dateTo *string, poNumber *string) ([]Purchase, int64, error)
 	Update(id, businessID uuid.UUID, supplierID uuid.UUID, amountPaid int64, note string, expectedAt *time.Time, items []PurchaseLineItem) (*Purchase, error)
 	Delete(id, businessID uuid.UUID) error
+	PurchaseTotal(businessID uuid.UUID, from, to time.Time) (int64, error)
+	PurchaseBySupplier(businessID uuid.UUID, from, to time.Time) ([]SupplierSpend, error)
+	OnTimeDeliveryRate(businessID uuid.UUID, supplierID *uuid.UUID, from, to time.Time) (float64, error)
 }
 
 type repository struct{ db *gorm.DB }
@@ -427,4 +430,38 @@ func (r *repository) Delete(id, businessID uuid.UUID) error {
 		}
 		return tx.Where("id = ? AND business_id = ?", id, businessID).Delete(&Purchase{}).Error
 	})
+}
+
+func (r *repository) PurchaseTotal(businessID uuid.UUID, from, to time.Time) (int64, error) {
+	var total int64
+	err := r.db.Table("purchases").
+		Select("COALESCE(SUM(total_amount),0)").
+		Where("business_id = ? AND created_at BETWEEN ? AND ?", businessID, from, to).
+		Scan(&total).Error
+	return total, err
+}
+
+func (r *repository) PurchaseBySupplier(businessID uuid.UUID, from, to time.Time) ([]SupplierSpend, error) {
+	var out []SupplierSpend
+	err := r.db.Table("purchases p").
+		Select("sup.name as supplier_name, COALESCE(SUM(p.total_amount),0) as amount, COUNT(*) as order_count, COALESCE(SUM(CASE WHEN p.received_at IS NOT NULL AND p.received_at <= p.expected_at THEN 1 ELSE 0 END))::float / NULLIF(COUNT(*),0) as on_time_rate, COALESCE(SUM(s.outstanding_balance),0) as outstanding").
+		Joins("JOIN suppliers sup ON sup.id = p.supplier_id").
+		Joins("LEFT JOIN suppliers s ON s.id = p.supplier_id AND s.business_id = p.business_id").
+		Where("p.business_id = ? AND p.created_at BETWEEN ? AND ?", businessID, from, to).
+		Group("sup.name, s.outstanding_balance").
+		Order("amount desc").
+		Scan(&out).Error
+	return out, err
+}
+
+func (r *repository) OnTimeDeliveryRate(businessID uuid.UUID, supplierID *uuid.UUID, from, to time.Time) (float64, error) {
+	query := r.db.Table("purchases p").
+		Select("COALESCE(SUM(CASE WHEN p.received_at IS NOT NULL AND p.received_at <= p.expected_at THEN 1 ELSE 0 END))::float / NULLIF(COUNT(*),0)").
+		Where("p.business_id = ? AND p.created_at BETWEEN ? AND ?", businessID, from, to)
+	if supplierID != nil {
+		query = query.Where("p.supplier_id = ?", *supplierID)
+	}
+	var rate float64
+	err := query.Scan(&rate).Error
+	return rate, err
 }

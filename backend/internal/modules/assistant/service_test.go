@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/analytics"
+	"github.com/businessos/backend/internal/modules/purchases"
 	"github.com/google/uuid"
 )
 
@@ -61,7 +63,32 @@ type fakePayables struct{ owed []SupplierDebtInfo }
 
 func (f *fakePayables) SuppliersOwed(uuid.UUID) ([]SupplierDebtInfo, error) { return f.owed, nil }
 
-func buildService(reply string, products []ProductInfo, sales *fakeSales, inventory *fakeInventory, receivables *fakeReceivables, payables *fakePayables) Service {
+type fakeSalesTrend struct{}
+
+func (f *fakeSalesTrend) SalesSeries(uuid.UUID, time.Time, time.Time, string) ([]analytics.SeriesPoint, error) {
+	return []analytics.SeriesPoint{{Period: "2024-01-01", Revenue: 10000, Units: 5, Profit: 3000}}, nil
+}
+func (f *fakeSalesTrend) ComparePeriods(uuid.UUID, time.Time, time.Time, time.Time, time.Time) (*analytics.Comparison, error) {
+	return &analytics.Comparison{
+		Period1: analytics.PeriodMetrics{Revenue: 10000, Units: 5, Profit: 3000, Margin: 30, SaleCount: 2},
+		Period2: analytics.PeriodMetrics{Revenue: 12000, Units: 6, Profit: 3600, Margin: 30, SaleCount: 3},
+		Change:  analytics.PeriodChange{RevenuePct: 20, UnitsPct: 20, ProfitPct: 20, MarginPct: 0},
+	}, nil
+}
+
+type fakeExpenses struct{}
+
+func (f *fakeExpenses) PurchaseTotal(uuid.UUID, time.Time, time.Time) (int64, error) {
+	return 5000, nil
+}
+func (f *fakeExpenses) PurchaseBySupplier(uuid.UUID, time.Time, time.Time) ([]purchases.SupplierSpend, error) {
+	return []purchases.SupplierSpend{{SupplierName: "Test Supplier", Amount: 5000, OrderCount: 2, OnTimeRate: 1.0, Outstanding: 1000}}, nil
+}
+func (f *fakeExpenses) OnTimeDeliveryRate(uuid.UUID, *uuid.UUID, time.Time, time.Time) (float64, error) {
+	return 1.0, nil
+}
+
+func buildService(reply string, products []ProductInfo, sales *fakeSales, inventory *fakeInventory, receivables *fakeReceivables, payables *fakePayables, salesTrend *fakeSalesTrend, expenses *fakeExpenses) Service {
 	if sales == nil {
 		sales = &fakeSales{}
 	}
@@ -74,6 +101,12 @@ func buildService(reply string, products []ProductInfo, sales *fakeSales, invent
 	if payables == nil {
 		payables = &fakePayables{}
 	}
+	if salesTrend == nil {
+		salesTrend = &fakeSalesTrend{}
+	}
+	if expenses == nil {
+		expenses = &fakeExpenses{}
+	}
 	return NewService(
 		&fakeAI{reply: reply},
 		&fakeProducts{items: products},
@@ -82,11 +115,13 @@ func buildService(reply string, products []ProductInfo, sales *fakeSales, invent
 		inventory,
 		receivables,
 		payables,
+		salesTrend,
+		expenses,
 	)
 }
 
 func newTestService(reply string, products []ProductInfo, sales *fakeSales) Service {
-	return buildService(reply, products, sales, nil, nil, nil)
+	return buildService(reply, products, sales, nil, nil, nil, nil, nil)
 }
 
 func TestInterpretSalePreviewDoesNotWrite(t *testing.T) {
@@ -178,7 +213,7 @@ func TestAnswerProductStockWithPhrase(t *testing.T) {
 		[]ProductInfo{{ID: cementID, Name: "Cement 50kg", Unit: "bag", Price: 45050}},
 		nil,
 		&fakeInventory{byProduct: map[uuid.UUID]int64{cementID: 17}, total: 30},
-		nil, nil,
+		nil, nil, nil, nil,
 	)
 
 	preview, err := svc.Interpret(uuid.New(), "how many bags of cement are left?", nil)
@@ -196,7 +231,7 @@ func TestAnswerTotalStock(t *testing.T) {
 		[]ProductInfo{{Name: "Cement 50kg"}, {Name: "Hammer"}},
 		nil,
 		&fakeInventory{total: 42},
-		nil, nil,
+		nil, nil, nil, nil,
 	)
 
 	preview, err := svc.Interpret(uuid.New(), "how many items are left?", nil)
@@ -212,7 +247,7 @@ func TestAnswerProductPrice(t *testing.T) {
 	svc := buildService(
 		`{"intent":"product_price","product_name":"cement"}`,
 		[]ProductInfo{{ID: uuid.New(), Name: "Cement 50kg", Unit: "bag", Price: 45050}},
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil,
 	)
 
 	preview, err := svc.Interpret(uuid.New(), "what is the price a single bag of cement?", nil)
@@ -228,7 +263,7 @@ func TestFollowUpResolvesSingleProduct(t *testing.T) {
 	svc := buildService(
 		`{"intent":"product_price"}`,
 		[]ProductInfo{{ID: uuid.New(), Name: "Cement 50kg", Unit: "bag", Price: 45050}},
-		nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil,
 	)
 
 	preview, err := svc.Interpret(uuid.New(), "what is the price of each?", []Message{{Role: "assistant", Text: "Cement 50kg: 17 bags left in stock."}})
@@ -263,7 +298,7 @@ func TestAnswerLowStockItems(t *testing.T) {
 		[]ProductInfo{{ID: hammerID, Name: "Hammer"}},
 		nil,
 		&fakeInventory{low: []StockLevelInfo{{ProductID: hammerID, Quantity: 1, Threshold: 3}}},
-		nil, nil,
+		nil, nil, nil, nil,
 	)
 
 	preview, err := svc.Interpret(uuid.New(), "which items are running low?", nil)
@@ -280,7 +315,7 @@ func TestAnswerCustomerDebtList(t *testing.T) {
 		`{"intent":"customer_debt_list"}`,
 		nil, nil, nil,
 		&fakeReceivables{debtors: []DebtorInfo{{Name: "Jane", Balance: 25000}}},
-		nil,
+		nil, nil, nil,
 	)
 
 	preview, err := svc.Interpret(uuid.New(), "who owes me money?", nil)
@@ -297,6 +332,7 @@ func TestAIErrorReturnsFriendlyAnswer(t *testing.T) {
 		&fakeAI{err: errors.New("boom")},
 		&fakeProducts{}, &fakeSales{},
 		&fakeAnalytics{}, &fakeInventory{}, &fakeReceivables{}, &fakePayables{},
+		&fakeSalesTrend{}, &fakeExpenses{},
 	)
 
 	preview, err := svc.Interpret(uuid.New(), "sold 3 cement", nil)

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/analytics"
+	"github.com/businessos/backend/internal/modules/purchases"
 	"github.com/google/uuid"
 )
 
@@ -99,6 +101,27 @@ type PayablesReader interface {
 	SuppliersOwed(businessID uuid.UUID) ([]SupplierDebtInfo, error)
 }
 
+type SalesTrendReader interface {
+	SalesSeries(businessID uuid.UUID, from, to time.Time, granularity string) ([]analytics.SeriesPoint, error)
+	ComparePeriods(businessID uuid.UUID, from1, to1, from2, to2 time.Time) (*analytics.Comparison, error)
+}
+
+type ExpenseReader interface {
+	PurchaseTotal(businessID uuid.UUID, from, to time.Time) (int64, error)
+	PurchaseBySupplier(businessID uuid.UUID, from, to time.Time) ([]purchases.SupplierSpend, error)
+	OnTimeDeliveryRate(businessID uuid.UUID, supplierID *uuid.UUID, from, to time.Time) (float64, error)
+}
+
+type AgingSummary struct {
+	TotalOverdue   int64
+	Current        int64
+	Days1_30       int64
+	Days31_60      int64
+	Days61_90      int64
+	Days90Plus     int64
+	CollectionRate float64
+}
+
 // Message is one prior turn, sent by the frontend so the assistant can resolve
 // follow-ups like "what is the price of each?".
 type Message struct {
@@ -135,6 +158,8 @@ type service struct {
 	inventory   InventoryReader
 	receivables ReceivablesReader
 	payables    PayablesReader
+	salesTrend  SalesTrendReader
+	expenses    ExpenseReader
 }
 
 func NewService(
@@ -145,6 +170,8 @@ func NewService(
 	inventory InventoryReader,
 	receivables ReceivablesReader,
 	payables PayablesReader,
+	salesTrend SalesTrendReader,
+	expenses ExpenseReader,
 ) Service {
 	return &service{
 		ai:          ai,
@@ -154,40 +181,52 @@ func NewService(
 		inventory:   inventory,
 		receivables: receivables,
 		payables:    payables,
+		salesTrend:  salesTrend,
+		expenses:    expenses,
 	}
 }
 
 const (
-	intentRecordSale       = "record_sale"
-	intentProductStock     = "product_stock"
-	intentTotalStock       = "total_stock"
-	intentProductPrice     = "product_price"
-	intentProductList      = "product_list"
-	intentCategoryList     = "category_list"
-	intentLowStockItems    = "low_stock_items"
-	intentCustomerDebtList = "customer_debt_list"
-	intentSupplierDebtList = "supplier_debt_list"
-	intentProfitToday      = "profit_today"
-	intentProfitWeek       = "profit_this_week"
-	intentProfitMonth      = "profit_this_month"
-	intentRevenueToday     = "revenue_today"
-	intentRevenueWeek      = "revenue_this_week"
-	intentRevenueMonth     = "revenue_this_month"
-	intentSalesToday       = "sales_today"
-	intentProductCount     = "product_count"
-	intentCategoryCount    = "category_count"
-	intentLowStock         = "low_stock"
-	intentCustomerCredit   = "customer_credit"
-	intentTopProducts      = "top_products"
-	intentSlowMoving       = "slow_moving"
+	intentRecordSale          = "record_sale"
+	intentProductStock        = "product_stock"
+	intentTotalStock          = "total_stock"
+	intentProductPrice        = "product_price"
+	intentProductList         = "product_list"
+	intentCategoryList        = "category_list"
+	intentLowStockItems       = "low_stock_items"
+	intentCustomerDebtList    = "customer_debt_list"
+	intentSupplierDebtList    = "supplier_debt_list"
+	intentProfitToday         = "profit_today"
+	intentProfitWeek          = "profit_this_week"
+	intentProfitMonth         = "profit_this_month"
+	intentRevenueToday        = "revenue_today"
+	intentRevenueWeek         = "revenue_this_week"
+	intentRevenueMonth        = "revenue_this_month"
+	intentSalesToday          = "sales_today"
+	intentProductCount        = "product_count"
+	intentCategoryCount       = "category_count"
+	intentLowStock            = "low_stock"
+	intentCustomerCredit      = "customer_credit"
+	intentTopProducts         = "top_products"
+	intentSlowMoving          = "slow_moving"
+	intentSalesTrend          = "sales_trend"
+	intentSalesComparison     = "sales_comparison"
+	intentFinancialHealth     = "financial_health"
+	intentMargins             = "margins"
+	intentSupplierPerformance = "supplier_performance"
+	intentSupplierSpend       = "supplier_spend"
+	intentReceivablesAging    = "receivables_aging"
+	intentForecast            = "forecast"
 )
 
-const unknownAnswer = "I can record a sale (try \"sold 3 cement\") or answer questions about stock levels, prices, product and category lists, low stock, who owes you, what you owe suppliers, today's/week's/month's profit and revenue, top sellers and slow-moving items."
+const unknownAnswer = "I can record a sale (try \"sold 3 cement\") or answer questions about stock levels, prices, product and category lists, low stock, who owes you, what you owe suppliers, today's/week's/month's profit and revenue, top sellers and slow-moving items. I can also analyze sales trends over custom date ranges, compare periods, show financial health (revenue, expenses, margins, cash flow), supplier performance (spend, on-time delivery), receivables aging, and give simple forecasts."
 
 type parsedMessage struct {
 	Intent      string  `json:"intent"`
 	ProductName string  `json:"product_name"`
 	Quantity    flexInt `json:"quantity"`
+	DateFrom    string  `json:"date_from"`
+	DateTo      string  `json:"date_to"`
 }
 
 // flexInt accepts a JSON number or a numeric string, since models sometimes
@@ -225,7 +264,7 @@ func (s *service) Interpret(businessID uuid.UUID, text string, history []Message
 	if intent == intentRecordSale {
 		return s.previewSale(businessID, parsed)
 	}
-	return s.answerQuestion(businessID, intent, parsed.ProductName)
+	return s.answerQuestion(businessID, intent, parsed.ProductName, parsed.DateFrom, parsed.DateTo)
 }
 
 // previewSale is the only path that can lead to a write, and only after the
@@ -270,7 +309,12 @@ func (s *service) previewSale(businessID uuid.UUID, parsed *parsedMessage) (*Pre
 
 // answerQuestion answers from data the code computes. The LLM only chooses the
 // intent; it never supplies the numbers and never writes anything.
-func (s *service) answerQuestion(businessID uuid.UUID, intent, productName string) (*Preview, error) {
+func (s *service) answerQuestion(businessID uuid.UUID, intent, productName, dateFromStr, dateToStr string) (*Preview, error) {
+	from, to, err := parseDateRange(dateFromStr, dateToStr)
+	if err != nil {
+		return answer(fmt.Sprintf("I couldn't understand the date range: %v. Try something like \"Jan 2024 to Mar 2024\" or \"last quarter\".", err)), nil
+	}
+
 	switch intent {
 	case intentProductStock:
 		p, notFound, err := s.resolveProduct(businessID, productName)
@@ -464,6 +508,30 @@ func (s *service) answerQuestion(businessID uuid.UUID, intent, productName strin
 		}
 		return answer("Slow-moving over the last 60 days: " + strings.Join(parts, "; ") + "."), nil
 
+	case intentSalesTrend:
+		return s.answerSalesTrend(businessID, from, to)
+
+	case intentSalesComparison:
+		return s.answerSalesComparison(businessID, from, to)
+
+	case intentFinancialHealth:
+		return s.answerFinancialHealth(businessID, from, to)
+
+	case intentMargins:
+		return s.answerMargins(businessID, from, to)
+
+	case intentSupplierPerformance:
+		return s.answerSupplierPerformance(businessID, from, to, productName)
+
+	case intentSupplierSpend:
+		return s.answerSupplierSpend(businessID, from, to, productName)
+
+	case intentReceivablesAging:
+		return s.answerReceivablesAging(businessID)
+
+	case intentForecast:
+		return s.answerForecast(businessID, from, to)
+
 	default:
 		return answer(unknownAnswer), nil
 	}
@@ -540,11 +608,20 @@ func classifyPrompt(text string, history []Message) string {
 - low_stock: asking how many products are running low / below threshold.
 - customer_credit: asking how much customers owe in total.
 - top_products, slow_moving: questions about best or slow-selling items.
+- sales_trend: asking for revenue/units/profit over a custom date range (e.g., "last quarter", "Jan to Mar", "past 6 months"). Extract date_from and date_to as ISO dates (YYYY-MM-DD) when possible.
+- sales_comparison: comparing two periods (e.g., "this month vs last month", "Q1 vs Q2"). Extract date_from/date_to for the primary period.
+- financial_health: asking for revenue, expenses, margins, cash flow overview.
+- margins: asking for gross margin by product or category.
+- supplier_performance: asking how a supplier is doing (spend, on-time delivery, balance).
+- supplier_spend: asking how much was spent with a supplier over a period.
+- receivables_aging: asking about overdue invoices and collection rates.
+- forecast: asking for a simple sales projection based on recent trends.
 - unknown: anything else.
 
 For product_name, return only the product noun (for example "cement"), never units or quantities.
 For total_stock, product_count, category_count and low_stock, leave product_name empty.
-If the owner's message is a follow-up about a product named earlier, put that product in product_name.`)
+If the owner's message is a follow-up about a product named earlier, put that product in product_name.
+For date_from and date_to, use ISO format (YYYY-MM-DD) or empty string if not specified. Infer relative dates: "last month" = first to last day of previous month, "this quarter" = current quarter, "past 6 months" = 6 months ago to today.`)
 
 	if len(history) > 0 {
 		b.WriteString("\n\nRecent conversation, oldest first (use it to resolve \"each\", \"it\" or \"that one\"):\n")
@@ -557,7 +634,7 @@ If the owner's message is a follow-up about a product named earlier, put that pr
 		}
 	}
 
-	_, _ = fmt.Fprintf(&b, "\n\nRespond with ONLY a JSON object, no markdown fences, no explanation, in exactly this shape:\n{\"intent\": \"<one of the intents above>\", \"product_name\": \"<product noun, or empty string>\", \"quantity\": <number, or 0>}\n\nMessage: %q", text)
+	_, _ = fmt.Fprintf(&b, "\n\nRespond with ONLY a JSON object, no markdown fences, no explanation, in exactly this shape:\n{\"intent\": \"<one of the intents above>\", \"product_name\": \"<product noun, or empty string>\", \"quantity\": <number, or 0>, \"date_from\": \"<YYYY-MM-DD or empty>\", \"date_to\": \"<YYYY-MM-DD or empty>\"}\n\nMessage: %q", text)
 	return b.String()
 }
 
@@ -737,4 +814,231 @@ func money(cents int64) string {
 		cents = -cents
 	}
 	return fmt.Sprintf("%sKSh %d.%02d", sign, cents/100, cents%100)
+}
+
+func parseDateRange(fromStr, toStr string) (time.Time, time.Time, error) {
+	now := time.Now()
+	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+
+	var from, to time.Time
+
+	if fromStr != "" {
+		parsed, err := time.Parse("2006-01-02", fromStr)
+		if err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid date_from: %s", fromStr)
+		}
+		from = parsed
+	} else {
+		from = startOfDay.AddDate(0, -1, 0)
+	}
+
+	if toStr != "" {
+		parsed, err := time.Parse("2006-01-02", toStr)
+		if err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("invalid date_to: %s", toStr)
+		}
+		to = parsed.Add(23*time.Hour + 59*time.Minute + 59*time.Second)
+	} else {
+		to = now
+	}
+
+	if from.After(to) {
+		return time.Time{}, time.Time{}, fmt.Errorf("date_from is after date_to")
+	}
+
+	return from, to, nil
+}
+
+func (s *service) answerSalesTrend(businessID uuid.UUID, from, to time.Time) (*Preview, error) {
+	series, err := s.salesTrend.SalesSeries(businessID, from, to, "day")
+	if err != nil {
+		return nil, fmt.Errorf("failed to load sales trend: %w", err)
+	}
+	if len(series) == 0 {
+		return answer(fmt.Sprintf("No sales data between %s and %s.", from.Format("2006-01-02"), to.Format("2006-01-02"))), nil
+	}
+
+	var totalRevenue, totalUnits, totalProfit int64
+	for _, p := range series {
+		totalRevenue += p.Revenue
+		totalUnits += p.Units
+		totalProfit += p.Profit
+	}
+
+	return answer(fmt.Sprintf(
+		"Sales trend %s to %s:\nRevenue: %s\nUnits sold: %d\nProfit: %s\n%d data points.",
+		from.Format("2006-01-02"), to.Format("2006-01-02"),
+		money(totalRevenue), totalUnits, money(totalProfit), len(series),
+	)), nil
+}
+
+func (s *service) answerSalesComparison(businessID uuid.UUID, from, to time.Time) (*Preview, error) {
+	duration := to.Sub(from)
+	prevFrom := from.Add(-duration)
+	prevTo := from.Add(-time.Second)
+
+	comp, err := s.salesTrend.ComparePeriods(businessID, from, to, prevFrom, prevTo)
+	if err != nil {
+		return nil, fmt.Errorf("failed to compare periods: %w", err)
+	}
+
+	p1, p2 := comp.Period1, comp.Period2
+	revChange := pctChange(p2.Revenue, p1.Revenue)
+	unitChange := pctChange(p2.Units, p1.Units)
+	profChange := pctChange(p2.Profit, p1.Profit)
+
+	return answer(fmt.Sprintf(
+		"Comparison: %s–%s vs %s–%s\nRevenue: %s → %s (%+.1f%%)\nUnits: %d → %d (%+.1f%%)\nProfit: %s → %s (%+.1f%%)\nMargin: %.1f%% → %.1f%%",
+		from.Format("2006-01-02"), to.Format("2006-01-02"),
+		prevFrom.Format("2006-01-02"), prevTo.Format("2006-01-02"),
+		money(p1.Revenue), money(p2.Revenue), revChange,
+		p1.Units, p2.Units, unitChange,
+		money(p1.Profit), money(p2.Profit), profChange,
+		p1.Margin, p2.Margin,
+	)), nil
+}
+
+func pctChange(old, new int64) float64 {
+	if old == 0 {
+		if new == 0 {
+			return 0
+		}
+		return 100
+	}
+	return float64(new-old) / float64(old) * 100
+}
+
+func (s *service) answerFinancialHealth(businessID uuid.UUID, from, to time.Time) (*Preview, error) {
+	o, err := s.analytics.Overview(businessID, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load overview: %w", err)
+	}
+
+	purchases, err := s.expenses.PurchaseTotal(businessID, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load expenses: %w", err)
+	}
+
+	cashFlow := o.Revenue - purchases
+	margin := 0.0
+	if o.Revenue > 0 {
+		margin = float64(o.Profit) / float64(o.Revenue) * 100
+	}
+
+	return answer(fmt.Sprintf(
+		"Financial health %s to %s:\nRevenue: %s\nPurchases (expenses): %s\nGross profit: %s\nNet cash flow: %s\nGross margin: %.1f%%\nSales: %d\nUnits sold: %d",
+		from.Format("2006-01-02"), to.Format("2006-01-02"),
+		money(o.Revenue), money(purchases), money(o.Profit), money(cashFlow),
+		margin, o.SaleCount, o.UnitsSold,
+	)), nil
+}
+
+func (s *service) answerMargins(businessID uuid.UUID, from, to time.Time) (*Preview, error) {
+	items, err := s.analytics.TopProducts(businessID, from, to, 20)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load margin data: %w", err)
+	}
+	if len(items) == 0 {
+		return answer(fmt.Sprintf("No sales data between %s and %s.", from.Format("2006-01-02"), to.Format("2006-01-02"))), nil
+	}
+
+	parts := make([]string, len(items))
+	for i, p := range items {
+		margin := 0.0
+		revenue := p.Revenue
+		if revenue > 0 {
+			margin = float64(p.Profit) / float64(revenue) * 100
+		}
+		parts[i] = fmt.Sprintf("%s: %.1f%% (%s profit on %s revenue)", p.ProductName, margin, money(p.Profit), money(revenue))
+	}
+	return answer("Margins by product:\n" + strings.Join(parts, "\n")), nil
+}
+
+func (s *service) answerSupplierPerformance(businessID uuid.UUID, from, to time.Time, supplierName string) (*Preview, error) {
+	spend, err := s.expenses.PurchaseBySupplier(businessID, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load supplier spend: %w", err)
+	}
+
+	var target *purchases.SupplierSpend
+	for _, s := range spend {
+		if strings.EqualFold(s.SupplierName, supplierName) || strings.Contains(strings.ToLower(s.SupplierName), strings.ToLower(supplierName)) {
+			target = &s
+			break
+		}
+	}
+
+	if target == nil {
+		if len(spend) == 0 {
+			return answer(fmt.Sprintf("No supplier data between %s and %s.", from.Format("2006-01-02"), to.Format("2006-01-02"))), nil
+		}
+		names := make([]string, len(spend))
+		for i, s := range spend {
+			names[i] = fmt.Sprintf("%s (%s, %d orders, %.0f%% on-time)", s.SupplierName, money(s.Amount), s.OrderCount, s.OnTimeRate*100)
+		}
+		return answer("Available suppliers:\n" + strings.Join(names, "\n")), nil
+	}
+
+	return answer(fmt.Sprintf(
+		"Supplier: %s (%s to %s)\nTotal spend: %s\nOrders: %d\nOn-time delivery: %.1f%%\nOutstanding balance: %s",
+		target.SupplierName, from.Format("2006-01-02"), to.Format("2006-01-02"),
+		money(target.Amount), target.OrderCount, target.OnTimeRate*100, money(target.Outstanding),
+	)), nil
+}
+
+func (s *service) answerSupplierSpend(businessID uuid.UUID, from, to time.Time, supplierName string) (*Preview, error) {
+	return s.answerSupplierPerformance(businessID, from, to, supplierName)
+}
+
+func (s *service) answerReceivablesAging(businessID uuid.UUID) (*Preview, error) {
+	debtors, err := s.receivables.Debtors(businessID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load debtors: %w", err)
+	}
+
+	var totalOverdue int64
+	for _, d := range debtors {
+		totalOverdue += d.Balance
+	}
+
+	if len(debtors) == 0 {
+		return answer("No outstanding receivables."), nil
+	}
+
+	parts := make([]string, len(debtors))
+	for i, d := range debtors {
+		parts[i] = fmt.Sprintf("%s: %s", d.Name, money(d.Balance))
+	}
+
+	return answer(fmt.Sprintf(
+		"Receivables aging:\nTotal overdue: %s\n%d customer(s) owe:\n%s",
+		money(totalOverdue), len(debtors), strings.Join(parts, "\n"),
+	)), nil
+}
+
+func (s *service) answerForecast(businessID uuid.UUID, from, to time.Time) (*Preview, error) {
+	series, err := s.salesTrend.SalesSeries(businessID, from, to, "day")
+	if err != nil {
+		return nil, fmt.Errorf("failed to load sales data for forecast: %w", err)
+	}
+	if len(series) < 7 {
+		return answer("Need at least 7 days of sales data for a simple forecast."), nil
+	}
+
+	recent := series[len(series)-7:]
+	var sumRevenue, sumUnits int64
+	for _, p := range recent {
+		sumRevenue += p.Revenue
+		sumUnits += p.Units
+	}
+	avgRevenue := sumRevenue / 7
+	avgUnits := sumUnits / 7
+
+	nextWeekRevenue := avgRevenue * 7
+	nextWeekUnits := avgUnits * 7
+
+	return answer(fmt.Sprintf(
+		"Simple 7-day forecast (based on last 7 days avg):\nExpected revenue: %s\nExpected units: %d\nDaily avg revenue: %s\nDaily avg units: %d",
+		money(nextWeekRevenue), nextWeekUnits, money(avgRevenue), avgUnits,
+	)), nil
 }

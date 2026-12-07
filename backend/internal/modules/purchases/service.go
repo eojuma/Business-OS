@@ -9,6 +9,14 @@ import (
 	"gorm.io/gorm"
 )
 
+type SupplierSpend struct {
+	SupplierName string
+	Amount       int64
+	OrderCount   int64
+	OnTimeRate   float64
+	Outstanding  int64
+}
+
 var (
 	ErrPurchaseNotFound          = errors.New("purchase not found")
 	ErrEmptyPurchase             = errors.New("a purchase must have at least one line item")
@@ -62,6 +70,9 @@ type Service interface {
 	ListPaginated(businessID uuid.UUID, page, limit int, status *string, supplierID *uuid.UUID, dateFrom *string, dateTo *string, poNumber *string) ([]Purchase, int64, error)
 	Update(id, businessID uuid.UUID, input UpdateInput) (*Purchase, error)
 	Delete(id, businessID uuid.UUID) error
+	PurchaseTotal(businessID uuid.UUID, from, to time.Time) (int64, error)
+	PurchaseBySupplier(businessID uuid.UUID, from, to time.Time) ([]SupplierSpend, error)
+	OnTimeDeliveryRate(businessID uuid.UUID, supplierID *uuid.UUID, from, to time.Time) (float64, error)
 }
 
 type service struct {
@@ -163,4 +174,16 @@ func (s *service) Delete(id, businessID uuid.UUID) error {
 		return ErrPurchaseNotFound
 	}
 	return err
+}
+
+func (s *service) PurchaseTotal(businessID uuid.UUID, from, to time.Time) (int64, error) {
+	return s.repo.PurchaseTotal(businessID, from, to)
+}
+
+func (s *service) PurchaseBySupplier(businessID uuid.UUID, from, to time.Time) ([]SupplierSpend, error) {
+	return s.repo.PurchaseBySupplier(businessID, from, to)
+}
+
+func (s *service) OnTimeDeliveryRate(businessID uuid.UUID, supplierID *uuid.UUID, from, to time.Time) (float64, error) {
+	return s.repo.OnTimeDeliveryRate(businessID, supplierID, from, to)
 }

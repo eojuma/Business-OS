@@ -32,7 +32,14 @@ func (r *testRepository) ListPaginated(uuid.UUID, int, int, *string, *uuid.UUID,
 func (r *testRepository) Update(uuid.UUID, uuid.UUID, uuid.UUID, int64, string, *time.Time, []PurchaseLineItem) (*Purchase, error) {
 	return nil, nil
 }
-func (r *testRepository) Delete(uuid.UUID, uuid.UUID) error { return nil }
+func (r *testRepository) Delete(uuid.UUID, uuid.UUID) error                            { return nil }
+func (r *testRepository) PurchaseTotal(uuid.UUID, time.Time, time.Time) (int64, error) { return 0, nil }
+func (r *testRepository) PurchaseBySupplier(uuid.UUID, time.Time, time.Time) ([]SupplierSpend, error) {
+	return nil, nil
+}
+func (r *testRepository) OnTimeDeliveryRate(uuid.UUID, *uuid.UUID, time.Time, time.Time) (float64, error) {
+	return 0, nil
+}
 
 func TestCreateCalculatesPurchaseTotal(t *testing.T) {
 	repo := &testRepository{}

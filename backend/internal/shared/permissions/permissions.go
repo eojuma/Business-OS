@@ -63,6 +63,9 @@ const (
 	FinanceManage Permission = "finance:manage"
 	FinanceDelete Permission = "finance:delete"
 
+	PaymentRead   Permission = "payments:read"
+	PaymentManage Permission = "payments:manage"
+
 	ReportRead    Permission = "reports:read"
 	AnalyticsRead Permission = "analytics:read"
 
@@ -91,6 +94,7 @@ var allPermissions = []Permission{
 	CustomerRead, CustomerManage, CustomerPayment,
 	SupplierRead, SupplierManage, SupplierPayment, SupplierDelete,
 	FinanceRead, FinanceManage, FinanceDelete,
+	PaymentRead, PaymentManage,
 	ReportRead, AnalyticsRead,
 	NotificationRead, NotificationWrite,
 	AssistantUse, ReceiptUse,
@@ -113,6 +117,7 @@ var matrix = map[string]map[Permission]bool{
 		CustomerRead, CustomerManage, CustomerPayment,
 		SupplierRead, SupplierManage, SupplierPayment, SupplierDelete,
 		FinanceRead, FinanceManage, FinanceDelete,
+		PaymentRead, PaymentManage,
 		ReportRead, AnalyticsRead,
 		NotificationRead, NotificationWrite,
 		AssistantUse, ReceiptUse,
@@ -127,6 +132,7 @@ var matrix = map[string]map[Permission]bool{
 		CustomerRead, CustomerManage, CustomerPayment,
 		SupplierRead,
 		DeliveryRead, DeliveryCreate, DeliveryUpdate,
+		PaymentRead, PaymentManage,
 		NotificationRead, NotificationWrite,
 		AssistantUse, ReceiptUse,
 	}),
@@ -143,6 +149,7 @@ var matrix = map[string]map[Permission]bool{
 		CustomerRead, CustomerPayment,
 		SupplierRead, SupplierPayment,
 		FinanceRead, FinanceManage,
+		PaymentRead, PaymentManage,
 		ReportRead, AnalyticsRead,
 		NotificationRead, NotificationWrite,
 		AssistantUse,

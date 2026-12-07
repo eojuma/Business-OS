@@ -30,5 +30,9 @@ frontend/next-env.d.ts
 # Docker
 docker-compose.override.yml
 
+# TypeScript incremental build info
+frontend/tsconfig.tsbuildinfo
+*.tsbuildinfo
+
 # frontend env (local)
 frontend/.enc

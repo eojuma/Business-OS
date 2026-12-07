@@ -2,14 +2,17 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
-	"net"
 )
 
 // Config holds all application configuration.
@@ -17,6 +20,9 @@ type Config struct {
 	AppEnv      string
 	AppPort     string
 	FrontendURL string
+	// BackendURL is the public origin of the API. M-Pesa callback URLs are built
+	// from it when a provider-specific override is not configured.
+	BackendURL string
 	// FrontendURLSet reports whether FRONTEND_URL was provided explicitly (as
 	// opposed to the development default).
 	FrontendURLSet bool
@@ -43,8 +49,14 @@ type Config struct {
 	// Identity Services ID tokens. When empty, /auth/google returns 503.
 	GoogleClientID string
 
-	// SMTP settings deliver email-verification messages. When SMTPHost is empty
-	// the sender falls back to logging links (development only).
+	// Resend settings deliver transactional email through the Resend API. When
+	// ResendAPIKey is set it takes precedence over SMTP.
+	ResendAPIKey string
+	ResendFrom   string
+
+	// SMTP settings are used when Resend is not configured. When both
+	// ResendAPIKey and SMTPHost are empty the sender logs messages (development
+	// only).
 	SMTPHost     string
 	SMTPPort     string
 	SMTPUsername string
@@ -63,6 +75,33 @@ type Config struct {
 	// AIOCRModel is the vision-capable model used for receipt OCR. It falls
 	// back to AIModel when unset.
 	AIOCRModel string
+
+	// M-Pesa configuration
+	MpesaEnv string
+	// MpesaBaseURL overrides the Daraja API origin. When set it wins over
+	// MpesaEnv, so deployments can point at either environment explicitly.
+	MpesaBaseURL        string
+	MpesaConsumerKey    string
+	MpesaConsumerSecret string
+	MpesaPasskey        string
+	MpesaShortCode      string
+	MpesaStkCallbackURL string
+	MpesaCallbackSecret string
+	// MpesaCallbackToken is the value embedded in provider callback URLs. Keep it
+	// separate from MpesaCallbackSecret so the HMAC signing secret is not exposed
+	// in URLs (which end up in logs and provider dashboards).
+	MpesaCallbackToken string
+	// MpesaCallbackIPAllowlist restricts public callback endpoints to these
+	// CIDRs/IPs. When empty, callbacks are accepted from any source (the token
+	// and HMAC still apply).
+	MpesaCallbackIPAllowlist   []string
+	MpesaB2CInitiatorName      string
+	MpesaB2CSecurityCredential string
+	MpesaB2CShortCode          string
+	MpesaB2CResultURL          string
+	MpesaB2CTimeoutURL         string
+	// MpesaBusinessID is the optional business UUID authorized to use deployment-wide Daraja credentials.
+	MpesaBusinessID string
 }
 
 // Load loads configuration from environment variables.
@@ -78,10 +117,32 @@ func Load() *Config {
 		frontendURL = "http://localhost:3000"
 	}
 
+	// M-Pesa credentials are read from MPESA_* first, then from the DARAJA_*
+	// names documented by Safaricom. Deployments that only set DARAJA_* work
+	// without renaming their existing environment variables.
+	mpesaConsumerKey := getEnvAlias("MPESA_CONSUMER_KEY", "DARAJA_CONSUMER_KEY")
+	mpesaConsumerSecret := getEnvAlias("MPESA_CONSUMER_SECRET", "DARAJA_CONSUMER_SECRET")
+	mpesaCallbackSecret := getEnvAlias("MPESA_CALLBACK_SECRET", "DARAJA_CALLBACK_SECRET")
+	if mpesaCallbackSecret == "" && mpesaConsumerSecret != "" {
+		// Callbacks are authenticated with a URL token derived from the signing
+		// secret. Derive a stable secret from the Daraja credentials when the
+		// deployment does not provide one, instead of refusing to start.
+		mpesaCallbackSecret = deriveCallbackSecret(mpesaConsumerKey, mpesaConsumerSecret)
+	}
+
+	// BACKEND_URL is required so provider callbacks reach this API host. A
+	// DARAJA_CALLBACK_URL supplies the same host; only its origin is used
+	// because the canonical callback path is appended by the payments service.
+	backendURL := strings.TrimSpace(getEnv("BACKEND_URL", ""))
+	if backendURL == "" {
+		backendURL = urlOrigin(getEnv("DARAJA_CALLBACK_URL", ""))
+	}
+
 	return &Config{
 		AppEnv:         appEnv,
 		AppPort:        getEnv("APP_PORT", "8080"),
 		FrontendURL:    frontendURL,
+		BackendURL:     backendURL,
 		FrontendURLSet: frontendSet,
 		AllowedOrigins: parseOrigins(frontendURL, appEnv == productionEnv),
 		TrustedProxies: func() []string {
@@ -105,11 +166,14 @@ func Load() *Config {
 
 		GoogleClientID: getEnv("GOOGLE_CLIENT_ID", ""),
 
+		ResendAPIKey: getEnv("RESEND_API_KEY", ""),
+		ResendFrom:   getEnv("RESEND_FROM", ""),
+
 		SMTPHost:     getEnv("SMTP_HOST", ""),
 		SMTPPort:     getEnv("SMTP_PORT", "587"),
 		SMTPUsername: getEnv("SMTP_USERNAME", ""),
 		SMTPPassword: getEnv("SMTP_PASSWORD", ""),
-		SMTPFrom:     getEnv("SMTP_FROM", "Business OS <no-reply@businessos.local>"),
+		SMTPFrom:     getEnv("SMTP_FROM", defaultEmailFrom),
 		SMTPTLS:      getEnvBool("SMTP_TLS", true),
 
 		EmailVerificationTTLHours: getEnvInt("EMAIL_VERIFICATION_TTL_HOURS", 24),
@@ -119,6 +183,23 @@ func Load() *Config {
 		AIModel:    getEnv("AI_MODEL", "gemini-3.6-flash"),
 		AIBaseURL:  getEnv("AI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai"),
 		AIOCRModel: getEnv("AI_OCR_MODEL", ""),
+
+		MpesaEnv:                   getEnv("MPESA_ENV", "sandbox"),
+		MpesaBaseURL:               getEnvAlias("MPESA_BASE_URL", "DARAJA_BASE_URL"),
+		MpesaConsumerKey:           mpesaConsumerKey,
+		MpesaConsumerSecret:        mpesaConsumerSecret,
+		MpesaPasskey:               getEnvAlias("MPESA_PASSKEY", "DARAJA_PASSKEY"),
+		MpesaShortCode:             getEnvAlias("MPESA_SHORTCODE", "DARAJA_SHORTCODE"),
+		MpesaStkCallbackURL:        getEnvAlias("MPESA_STK_CALLBACK_URL"),
+		MpesaCallbackSecret:        mpesaCallbackSecret,
+		MpesaCallbackToken:         getEnv("MPESA_CALLBACK_TOKEN", ""),
+		MpesaCallbackIPAllowlist:   splitList(getEnv("MPESA_CALLBACK_IP_ALLOWLIST", "")),
+		MpesaB2CInitiatorName:      getEnv("MPESA_B2C_INITIATOR_NAME", ""),
+		MpesaB2CSecurityCredential: getEnv("MPESA_B2C_SECURITY_CREDENTIAL", ""),
+		MpesaB2CShortCode:          getEnv("MPESA_B2C_SHORTCODE", ""),
+		MpesaB2CResultURL:          getEnv("MPESA_B2C_RESULT_URL", ""),
+		MpesaB2CTimeoutURL:         getEnv("MPESA_B2C_TIMEOUT_URL", ""),
+		MpesaBusinessID:            getEnv("MPESA_BUSINESS_ID", ""),
 	}
 }
 
@@ -136,6 +217,26 @@ func normalizeEnv(value string) string {
 
 // validEnv reports whether APP_ENV is a supported environment name.
 const productionEnv = "production"
+
+// defaultEmailFrom is the development placeholder sender. Production rejects it
+// because no provider will deliver mail from a .local domain.
+const defaultEmailFrom = "Business OS <no-reply@businessos.local>"
+
+// EmailFrom returns the address transactional email is sent from. Resend uses
+// its own value when set and otherwise falls back to SMTP_FROM so a single
+// sender address can serve both transports.
+func (c *Config) EmailFrom() string {
+	if from := strings.TrimSpace(c.ResendFrom); from != "" {
+		return from
+	}
+	return c.SMTPFrom
+}
+
+// EmailConfigured reports whether a real delivery transport is configured.
+// When false, messages are only written to the application log.
+func (c *Config) EmailConfigured() bool {
+	return strings.TrimSpace(c.ResendAPIKey) != "" || strings.TrimSpace(c.SMTPHost) != ""
+}
 
 func validEnv(env string) bool {
 	switch env {
@@ -186,13 +287,24 @@ func (c *Config) Validate() error {
 	if c.DBSSLMode == "disable" {
 		return fmt.Errorf("DB_SSLMODE must enable TLS in production")
 	}
-	// Email/password sign-ups verify their address; without SMTP the message
-	// cannot be delivered, so fail fast instead of silently breaking sign-up.
-	if c.SMTPHost == "" {
-		return fmt.Errorf("SMTP_HOST must be configured in production so verification emails can be delivered")
+	// Only require the callback secret when M-Pesa is actually configured;
+	// deployments that never enable M-Pesa should not fail startup for it.
+	if c.MpesaConsumerKey != "" && c.MpesaCallbackSecret == "" {
+		return fmt.Errorf("MPESA_CALLBACK_SECRET must be set in production so M-Pesa callbacks are signed")
 	}
-	if c.SMTPFrom == "" {
-		return fmt.Errorf("SMTP_FROM must be configured in production")
+	if c.MpesaBusinessID != "" {
+		if _, err := uuid.Parse(c.MpesaBusinessID); err != nil {
+			return fmt.Errorf("MPESA_BUSINESS_ID must be a valid UUID: %w", err)
+		}
+	}
+	// Email/password sign-ups verify their address; without a delivery
+	// transport the message cannot be sent, so fail fast instead of silently
+	// breaking sign-up. Resend is preferred, with SMTP as the fallback.
+	if !c.EmailConfigured() {
+		return fmt.Errorf("RESEND_API_KEY or SMTP_HOST must be configured in production so verification emails can be delivered")
+	}
+	if from := strings.TrimSpace(c.EmailFrom()); from == "" || from == defaultEmailFrom {
+		return fmt.Errorf("RESEND_FROM (or SMTP_FROM) must be set to a deliverable sender address in production")
 	}
 	// Verification links and CORS use FRONTEND_URL, so production must point at
 	// the deployed origin rather than silently keeping the localhost default.
@@ -291,6 +403,47 @@ func getEnv(key, fallback string) string {
 	return fallback
 }
 
+// getEnvAlias returns the first non-empty value among the given keys. The first
+// key is the canonical name; the rest are accepted aliases.
+func getEnvAlias(keys ...string) string {
+	for _, key := range keys {
+		if v, ok := os.LookupEnv(key); ok {
+			if value := strings.TrimSpace(v); value != "" {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+// urlOrigin returns the scheme and host of a URL, ignoring any path or query.
+// It returns an empty string when the value is not an absolute HTTP(S) URL.
+func urlOrigin(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return ""
+	}
+	return parsed.Scheme + "://" + parsed.Host
+}
+
+// deriveCallbackSecret builds a stable signing secret from deployment-wide
+// Daraja credentials. The domain-separation label keeps it distinct from the
+// consumer secret, so the raw credential is never used as a signing key.
+func deriveCallbackSecret(consumerKey, consumerSecret string) string {
+	if strings.TrimSpace(consumerSecret) == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("business-os:mpesa-callback:" + consumerKey + ":" + consumerSecret))
+	return hex.EncodeToString(sum[:])
+}
+
 func getEnvInt(key string, fallback int) int {
 	if v, ok := os.LookupEnv(key); ok {
 		if i, err := strconv.Atoi(v); err == nil {
@@ -323,4 +476,20 @@ func parseRedisURL(raw string) (host, port, password string) {
 		password, _ = u.User.Password()
 	}
 	return
+}
+
+// splitList splits a comma-separated env value into trimmed, non-empty items.
+func splitList(value string) []string {
+	// Distinguish an unset/empty setting (permissive) from a nonempty setting
+	// that contains only blanks (invalid). The allowlist middleware fails closed
+	// on a nonempty list with no usable entries.
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	parts := strings.Split(value, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		out = append(out, strings.TrimSpace(part))
+	}
+	return out
 }

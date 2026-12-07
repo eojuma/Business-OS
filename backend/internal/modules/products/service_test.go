@@ -60,12 +60,12 @@ func (r *testRepository) Delete(id, businessID uuid.UUID) error {
 	return nil
 }
 
-func (r *testRepository) GetPricing(businessID, productID uuid.UUID) (int64, int64, error) {
+func (r *testRepository) GetPricing(businessID, productID uuid.UUID) (string, int64, int64, error) {
 	p, ok := r.products[productID]
 	if !ok || p.BusinessID != businessID {
-		return 0, 0, gorm.ErrRecordNotFound
+		return "", 0, 0, gorm.ErrRecordNotFound
 	}
-	return p.Price, p.CostPrice, nil
+	return p.Name, p.Price, p.CostPrice, nil
 }
 
 func (r *testRepository) UpdateCostPriceTx(tx *gorm.DB, businessID, productID uuid.UUID, costPrice int64) error {

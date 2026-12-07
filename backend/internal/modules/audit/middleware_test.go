@@ -395,6 +395,30 @@ func TestMiddlewareUsesHandlerSuppliedStockMovementID(t *testing.T) {
 	}
 }
 
+func TestMergeSnapshotsKeepsResponseLineItems(t *testing.T) {
+	base := JSON(`{"id":"sale-1","line_items":[{"product_name":"Cement","quantity":3}]}`)
+	persisted := JSON(`{"id":"sale-1","total_amount":3000}`)
+
+	merged := mergeSnapshots(base, persisted)
+	var got struct {
+		ID          string `json:"id"`
+		TotalAmount int64  `json:"total_amount"`
+		LineItems   []struct {
+			ProductName string `json:"product_name"`
+			Quantity    int64  `json:"quantity"`
+		} `json:"line_items"`
+	}
+	if err := json.Unmarshal(merged, &got); err != nil {
+		t.Fatalf("decode merged snapshot: %v", err)
+	}
+	if got.TotalAmount != 3000 {
+		t.Fatalf("total_amount = %d, want 3000", got.TotalAmount)
+	}
+	if len(got.LineItems) != 1 || got.LineItems[0].ProductName != "Cement" || got.LineItems[0].Quantity != 3 {
+		t.Fatalf("line_items = %+v, want Cement x3", got.LineItems)
+	}
+}
+
 func TestMiddlewareUsesHandlerBeforeSnapshot(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	db, businessID, userID := setupAuditTestDB(t)

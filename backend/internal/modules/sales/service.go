@@ -22,7 +22,7 @@ var (
 )
 
 type ProductLookup interface {
-	GetPricing(businessID, productID uuid.UUID) (price, costPrice int64, err error)
+	GetPricing(businessID, productID uuid.UUID) (name string, price, costPrice int64, err error)
 }
 
 type SaleItemInput struct {
@@ -134,7 +134,7 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 		if item.Quantity <= 0 {
 			return nil, ErrInvalidSaleItem
 		}
-		price, costPrice, err := s.products.GetPricing(input.BusinessID, item.ProductID)
+		name, price, costPrice, err := s.products.GetPricing(input.BusinessID, item.ProductID)
 		if err != nil {
 			return nil, ErrProductNotFound
 		}
@@ -143,11 +143,12 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 		total += subtotal
 
 		lineItems = append(lineItems, SaleLineItem{
-			ProductID: item.ProductID,
-			Quantity:  item.Quantity,
-			UnitPrice: price,
-			UnitCost:  costPrice,
-			Subtotal:  subtotal,
+			ProductID:   item.ProductID,
+			ProductName: name,
+			Quantity:    item.Quantity,
+			UnitPrice:   price,
+			UnitCost:    costPrice,
+			Subtotal:    subtotal,
 		})
 	}
 

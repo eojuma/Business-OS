@@ -21,6 +21,7 @@ var routePermissions = map[string]Permission{
 	"POST /api/v1/customers":                           CustomerManage,
 	"GET /api/v1/customers":                            CustomerRead,
 	"GET /api/v1/customers/above-balance":              CustomerRead,
+	"GET /api/v1/customers/aging":                      CustomerRead,
 	"GET /api/v1/customers/:id":                        CustomerRead,
 	"PATCH /api/v1/customers/:id":                      CustomerManage,
 	"POST /api/v1/customers/:id/payments":              CustomerPayment,

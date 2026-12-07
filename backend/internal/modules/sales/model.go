@@ -59,6 +59,8 @@ type Sale struct {
 	// InvoiceDueDate is supplied by the caller and only used to create the
 	// matching invoice; it is not stored on the sale itself.
 	InvoiceDueDate *time.Time `gorm:"-" json:"-"`
+	// AllowCreditOverride lets a credit sale bypass the customer's limit/hold.
+	AllowCreditOverride bool `gorm:"-" json:"-"`
 	// Invoice is the receivable document created with the sale, when the sale
 	// is a completed cash or credit sale rather than a quotation.
 	Invoice *invoices.Invoice `gorm:"-" json:"invoice,omitempty"`

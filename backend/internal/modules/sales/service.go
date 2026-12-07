@@ -14,6 +14,7 @@ var (
 	ErrProductNotFound          = errors.New("one or more products not found")
 	ErrInsufficientStock        = errors.New("insufficient stock for this sale")
 	ErrCreditLimitExceeded      = errors.New("this sale would exceed the customer's credit limit")
+	ErrCreditHold               = errors.New("the customer is on credit hold")
 	ErrInvalidSaleItem          = errors.New("sale quantities must be positive")
 	ErrInvalidDiscount          = errors.New("discount cannot be negative or exceed the sale subtotal")
 	ErrInvalidSaleType          = errors.New("sale_type must be cash, credit or quotation")
@@ -60,6 +61,7 @@ type CreateSaleInput struct {
 	Note           string
 	InvoiceDueDate *time.Time
 	ValidUntil     *time.Time // quotations only
+	OverrideCredit bool       // bypass credit limit/hold for a credit sale
 	Items          []SaleItemInput
 }
 
@@ -68,6 +70,7 @@ type CreateSaleInput struct {
 type ConvertInput struct {
 	SaleType       SaleType
 	InvoiceDueDate *time.Time
+	OverrideCredit bool
 }
 
 // ReturnLineInput selects a sale line and quantity to return.
@@ -165,12 +168,13 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 	}
 
 	sale := &Sale{
-		BusinessID:     input.BusinessID,
-		CustomerID:     customerID,
-		SaleType:       saleType,
-		Discount:       input.Discount,
-		Note:           input.Note,
-		InvoiceDueDate: input.InvoiceDueDate,
+		BusinessID:          input.BusinessID,
+		CustomerID:          customerID,
+		SaleType:            saleType,
+		Discount:            input.Discount,
+		Note:                input.Note,
+		InvoiceDueDate:      input.InvoiceDueDate,
+		AllowCreditOverride: input.OverrideCredit,
 	}
 	if saleType == SaleTypeQuotation {
 		status := QuotationDraft
@@ -270,7 +274,7 @@ func (s *service) ConvertQuotation(id, businessID uuid.UUID, input ConvertInput)
 		return nil, ErrInvalidSaleType
 	}
 
-	sale, err := s.repo.ConvertQuotation(id, businessID, target, input.InvoiceDueDate, s.inventory, s.customers)
+	sale, err := s.repo.ConvertQuotation(id, businessID, target, input.InvoiceDueDate, input.OverrideCredit, s.inventory, s.customers)
 	if err != nil {
 		return nil, err
 	}

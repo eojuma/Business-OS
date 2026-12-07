@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { WalletCards } from "lucide-react";
+import { CustomerAgingReport } from "@/components/customer-aging-report";
 
 interface Customer {
   id: string;
@@ -12,6 +13,8 @@ interface Customer {
   phone: string;
   balance: number; // cents
   credit_limit: number; // cents
+  credit_hold?: boolean;
+  reminders_opt_out?: boolean;
 }
 
 function formatMoney(cents: number): string {
@@ -35,6 +38,9 @@ export default function CustomersPage() {
   const [formError, setFormError] = useState("");
   const [paying, setPaying] = useState<string | null>(null);
   const [paymentAmount, setPaymentAmount] = useState("");
+  const [tab, setTab] = useState<"customers" | "aging">("customers");
+  const [creditHold, setCreditHold] = useState(false);
+  const [remindersOptOut, setRemindersOptOut] = useState(false);
 
   /** Loads the customer list for the signed-in workspace. */
   async function loadCustomers() {
@@ -78,16 +84,30 @@ export default function CustomersPage() {
         name,
         phone,
         credit_limit: limitCents,
+        credit_hold: creditHold,
+        reminders_opt_out: remindersOptOut,
       });
 
       setName("");
       setPhone("");
       setCreditLimitInput("");
+      setCreditHold(false);
+      setRemindersOptOut(false);
       await loadCustomers();
     } catch (err: any) {
       setFormError(err.response?.data?.error || "Failed to add customer");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  /** Toggles credit hold or reminder opt-out for a customer. */
+  async function toggleFlag(id: string, field: "credit_hold" | "reminders_opt_out", value: boolean) {
+    try {
+      await api.patch(`/customers/${id}`, { [field]: value });
+      await loadCustomers();
+    } catch (err: any) {
+      setFormError(err.response?.data?.error || "Failed to update customer");
     }
   }
 
@@ -97,8 +117,20 @@ export default function CustomersPage() {
 
   return (
     <main className="min-h-screen p-8">
-      <h1 className="mb-6 text-2xl font-semibold">Customers</h1>
+      <h1 className="mb-4 text-2xl font-semibold">Customers</h1>
+      <div className="mb-6 flex gap-2">
+        <button type="button" onClick={() => setTab("customers")} className={tab === "customers" ? "btn-primary" : "btn-secondary"}>
+          Customers
+        </button>
+        <button type="button" onClick={() => setTab("aging")} className={tab === "aging" ? "btn-primary" : "btn-secondary"}>
+          Aging
+        </button>
+      </div>
 
+      {tab === "aging" ? (
+        <CustomerAgingReport />
+      ) : (
+      <>
       {canManage && (
       <form
         onSubmit={handleSubmit}
@@ -129,6 +161,14 @@ export default function CustomersPage() {
           onChange={(e) => setCreditLimitInput(e.target.value)}
           className="rounded border border-border px-3 py-2 sm:col-span-2"
         />
+        <label className="flex items-center gap-2 text-sm sm:col-span-2">
+          <input type="checkbox" checked={creditHold} onChange={(e) => setCreditHold(e.target.checked)} />
+          Put on credit hold (blocks new credit sales unless overridden)
+        </label>
+        <label className="flex items-center gap-2 text-sm sm:col-span-2">
+          <input type="checkbox" checked={remindersOptOut} onChange={(e) => setRemindersOptOut(e.target.checked)} />
+          Opt out of payment reminders
+        </label>
         <button
           type="submit"
           disabled={submitting}
@@ -153,6 +193,7 @@ export default function CustomersPage() {
               <th className="py-2">Phone</th>
               <th className="py-2 text-right">Balance owed</th>
               <th className="py-2 text-right">Credit limit</th>
+              {canManage && <th className="py-2 text-center">Controls</th>}
               {canPay && <th className="py-2 text-right">Action</th>}
             </tr>
           </thead>
@@ -169,6 +210,16 @@ export default function CustomersPage() {
                 <td className="py-2 text-right text-subtle">
                   KSh {formatMoney(c.credit_limit)}
                 </td>
+                {canManage && <td className="py-2 text-center">
+                  <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+                    <button type="button" className={c.credit_hold ? "btn-primary py-1 px-2" : "btn-secondary py-1 px-2"} onClick={() => toggleFlag(c.id, "credit_hold", !c.credit_hold)}>
+                      {c.credit_hold ? "On hold" : "Hold"}
+                    </button>
+                    <button type="button" className={c.reminders_opt_out ? "btn-primary py-1 px-2" : "btn-secondary py-1 px-2"} onClick={() => toggleFlag(c.id, "reminders_opt_out", !c.reminders_opt_out)}>
+                      {c.reminders_opt_out ? "No reminders" : "Reminders"}
+                    </button>
+                  </div>
+                </td>}
                 {canPay && <td className="py-2 text-right">
                   {paying === c.id ? <span className="inline-flex gap-2"><input className="field w-28 py-1.5" type="number" min="0.01" step="0.01" placeholder="KSh" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)} /><button className="btn-primary py-1.5" onClick={() => recordPayment(c.id)}>Pay</button></span> : <button className="btn-secondary py-1.5" disabled={c.balance <= 0} onClick={() => setPaying(c.id)}><WalletCards size={15}/> Payment</button>}
                 </td>}
@@ -176,6 +227,8 @@ export default function CustomersPage() {
             ))}
           </tbody>
         </table>
+      )}
+      </>
       )}
     </main>
   );

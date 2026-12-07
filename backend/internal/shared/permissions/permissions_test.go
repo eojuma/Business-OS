@@ -75,6 +75,7 @@ func TestForRoute(t *testing.T) {
 		{"POST", "/api/v1/sales/:id/returns", SalesCreate, true},
 		{"GET", "/api/v1/sales/:id/returns", SalesRead, true},
 		{"GET", "/api/v1/returns", SalesRead, true},
+		{"GET", "/api/v1/customers/aging", CustomerRead, true},
 		{"GET", "/api/v1/returns/:id", SalesRead, true},
 		{"GET", "/api/v1/sales", SalesRead, true},
 		{"GET", "/api/v1/not-a-route", "", false},

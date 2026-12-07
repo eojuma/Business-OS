@@ -1,7 +1,11 @@
 package customers
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"math"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -14,21 +18,27 @@ var (
 	ErrInvalidPayment        = errors.New("payment amount must be positive")
 	ErrPaymentExceedsBalance = errors.New("payment exceeds customer balance")
 	ErrCreditExceedsBalance  = errors.New("credit note exceeds the customer's outstanding balance")
+	ErrCreditHold            = errors.New("the customer is on credit hold")
+	ErrAgingTotalOverflow    = errors.New("receivables aging total overflow")
 )
 
 type CreateInput struct {
-	BusinessID  uuid.UUID
-	Name        string
-	Phone       string
-	Email       string
-	CreditLimit int64
+	BusinessID      uuid.UUID
+	Name            string
+	Phone           string
+	Email           string
+	CreditLimit     int64
+	CreditHold      bool
+	RemindersOptOut bool
 }
 
 type UpdateInput struct {
-	Name        *string
-	Phone       *string
-	Email       *string
-	CreditLimit *int64
+	Name            *string
+	Phone           *string
+	Email           *string
+	CreditLimit     *int64
+	CreditHold      *bool
+	RemindersOptOut *bool
 }
 
 type Service interface {
@@ -44,11 +54,13 @@ type Service interface {
 	// ChargeCreditTx increases a customer's balance for a credit sale,
 	// refusing if it would exceed their credit limit. Called from sales
 	// inside the same transaction as the sale itself.
-	ChargeCreditTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64) error
+	ChargeCreditTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64, override bool) error
 	// CreditAccountTx reduces a customer's balance for a refund/credit note,
 	// refusing if it would go below zero. Called from sales inside the return
 	// transaction so the refund and stock move atomically.
 	CreditAccountTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64) error
+	// GetAging reports open invoices bucketed by days past due.
+	GetAging(ctx context.Context, businessID uuid.UUID, asOf time.Time) (*AgingReport, error)
 }
 
 type service struct {
@@ -61,11 +73,13 @@ func NewService(repo Repository) Service {
 
 func (s *service) Create(input CreateInput) (*Customer, error) {
 	c := &Customer{
-		BusinessID:  input.BusinessID,
-		Name:        input.Name,
-		Phone:       input.Phone,
-		Email:       input.Email,
-		CreditLimit: input.CreditLimit,
+		BusinessID:      input.BusinessID,
+		Name:            input.Name,
+		Phone:           input.Phone,
+		Email:           input.Email,
+		CreditLimit:     input.CreditLimit,
+		CreditHold:      input.CreditHold,
+		RemindersOptOut: input.RemindersOptOut,
 	}
 	if err := s.repo.Create(c); err != nil {
 		return nil, err
@@ -125,6 +139,12 @@ func (s *service) Update(id, businessID uuid.UUID, input UpdateInput) (*Customer
 	if input.CreditLimit != nil {
 		c.CreditLimit = *input.CreditLimit
 	}
+	if input.CreditHold != nil {
+		c.CreditHold = *input.CreditHold
+	}
+	if input.RemindersOptOut != nil {
+		c.RemindersOptOut = *input.RemindersOptOut
+	}
 
 	if err := s.repo.Update(c); err != nil {
 		return nil, err
@@ -151,14 +171,20 @@ func (s *service) ListPayments(id, businessID uuid.UUID) ([]Payment, error) {
 	return s.repo.ListPayments(id, businessID)
 }
 
-func (s *service) ChargeCreditTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64) error {
+func (s *service) ChargeCreditTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64, override bool) error {
 	var c Customer
-	if err := tx.Where("id = ? AND business_id = ?", customerID, businessID).First(&c).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND business_id = ?", customerID, businessID).First(&c).Error; err != nil {
 		return ErrCustomerNotFound
 	}
 
-	if !c.HasAvailableCredit(amount) {
-		return ErrCreditLimitExceeded
+	if !override {
+		if c.CreditHold {
+			return ErrCreditHold
+		}
+		if !c.HasAvailableCredit(amount) {
+			return ErrCreditLimitExceeded
+		}
 	}
 
 	c.Balance += amount
@@ -183,4 +209,46 @@ func (s *service) CreditAccountTx(tx *gorm.DB, businessID, customerID uuid.UUID,
 	}
 	c.Balance -= amount
 	return tx.Save(&c).Error
+}
+
+// GetAging buckets open invoices by how far past due they are.
+func (s *service) GetAging(ctx context.Context, businessID uuid.UUID, asOf time.Time) (*AgingReport, error) {
+	rows, err := s.repo.GetAging(ctx, businessID, asOf.UTC())
+	if err != nil {
+		return nil, err
+	}
+	report := &AgingReport{
+		AsOf:       asOf.UTC(),
+		Current:    []AgingCustomer{},
+		Days1To30:  []AgingCustomer{},
+		Days31To60: []AgingCustomer{},
+		Days61To90: []AgingCustomer{},
+		Days90Plus: []AgingCustomer{},
+		Totals: map[AgingBucket]int64{
+			AgingCurrent: 0, AgingDays1To30: 0, AgingDays31To60: 0, AgingDays61To90: 0, AgingDays90Plus: 0,
+		},
+	}
+	for _, row := range rows {
+		var bucket *[]AgingCustomer
+		switch row.Bucket {
+		case AgingCurrent:
+			bucket = &report.Current
+		case AgingDays1To30:
+			bucket = &report.Days1To30
+		case AgingDays31To60:
+			bucket = &report.Days31To60
+		case AgingDays61To90:
+			bucket = &report.Days61To90
+		case AgingDays90Plus:
+			bucket = &report.Days90Plus
+		default:
+			return nil, fmt.Errorf("unknown customer aging bucket %q", row.Bucket)
+		}
+		if row.Remaining > 0 && row.Remaining > math.MaxInt64-report.Totals[row.Bucket] {
+			return nil, ErrAgingTotalOverflow
+		}
+		*bucket = append(*bucket, row)
+		report.Totals[row.Bucket] += row.Remaining
+	}
+	return report, nil
 }

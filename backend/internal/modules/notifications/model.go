@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	TypeLowStock     = "low_stock"
-	TypeCreditLimit  = "credit_limit"
-	TypeReorderDraft = "reorder_draft"
+	TypeLowStock       = "low_stock"
+	TypeCreditLimit    = "credit_limit"
+	TypeReorderDraft   = "reorder_draft"
+	TypeCreditReminder = "credit_reminder"
 
 	SeverityInfo     = "info"
 	SeverityWarning  = "warning"

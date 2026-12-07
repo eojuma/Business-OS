@@ -19,7 +19,7 @@ type Repository interface {
 	CreateSale(sale *Sale, lineItems []SaleLineItem, inventory InventoryMover, customers CustomerCharger) error
 	FindByID(id, businessID uuid.UUID) (*Sale, error)
 	List(businessID uuid.UUID, filter ListFilter) ([]Sale, error)
-	ConvertQuotation(quotationID, businessID uuid.UUID, target SaleType, dueDate *time.Time, inventory InventoryMover, customers CustomerCharger) (*Sale, error)
+	ConvertQuotation(quotationID, businessID uuid.UUID, target SaleType, dueDate *time.Time, overrideCredit bool, inventory InventoryMover, customers CustomerCharger) (*Sale, error)
 	UpdateQuotationStatus(id, businessID uuid.UUID, status QuotationStatus) (*Sale, error)
 	CreateReturn(ret *Return, items []ReturnLineInput, inventory InventoryMover, customers CustomerCharger) error
 	ListReturns(businessID uuid.UUID, saleID *uuid.UUID) ([]Return, error)
@@ -27,7 +27,7 @@ type Repository interface {
 }
 
 type CustomerCharger interface {
-	ChargeCreditTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64) error
+	ChargeCreditTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64, override bool) error
 	CreditAccountTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64) error
 }
 
@@ -79,7 +79,7 @@ func (r *repository) insertSaleTx(tx *gorm.DB, sale *Sale, lineItems []SaleLineI
 
 	// Only a credit sale puts the balance on the customer's account.
 	if sale.SaleType == SaleTypeCredit && sale.CustomerID != nil {
-		if err := customers.ChargeCreditTx(tx, sale.BusinessID, *sale.CustomerID, sale.TotalAmount); err != nil {
+		if err := customers.ChargeCreditTx(tx, sale.BusinessID, *sale.CustomerID, sale.TotalAmount, sale.AllowCreditOverride); err != nil {
 			return err
 		}
 	}
@@ -118,7 +118,7 @@ func (r *repository) insertSaleTx(tx *gorm.DB, sale *Sale, lineItems []SaleLineI
 // ConvertQuotation atomically turns a quotation into a cash or credit sale,
 // copying its line items, prices and discount verbatim, and records the link
 // in both directions. The quotation is marked accepted on success.
-func (r *repository) ConvertQuotation(quotationID, businessID uuid.UUID, target SaleType, dueDate *time.Time, inventory InventoryMover, customers CustomerCharger) (*Sale, error) {
+func (r *repository) ConvertQuotation(quotationID, businessID uuid.UUID, target SaleType, dueDate *time.Time, overrideCredit bool, inventory InventoryMover, customers CustomerCharger) (*Sale, error) {
 	var child *Sale
 	now := time.Now()
 
@@ -165,15 +165,16 @@ func (r *repository) ConvertQuotation(quotationID, businessID uuid.UUID, target 
 		}
 
 		child = &Sale{
-			BusinessID:        quotation.BusinessID,
-			CustomerID:        quotation.CustomerID,
-			SaleType:          target,
-			Discount:          quotation.Discount,
-			Note:              quotation.Note,
-			TotalAmount:       quotation.TotalAmount,
-			CreatedAt:         now,
-			InvoiceDueDate:    dueDate,
-			SourceQuotationID: &quotation.ID,
+			BusinessID:          quotation.BusinessID,
+			CustomerID:          quotation.CustomerID,
+			SaleType:            target,
+			Discount:            quotation.Discount,
+			Note:                quotation.Note,
+			TotalAmount:         quotation.TotalAmount,
+			CreatedAt:           now,
+			InvoiceDueDate:      dueDate,
+			SourceQuotationID:   &quotation.ID,
+			AllowCreditOverride: overrideCredit,
 		}
 
 		if err := r.insertSaleTx(tx, child, childLines, inventory, customers); err != nil {

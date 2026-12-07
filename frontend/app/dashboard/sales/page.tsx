@@ -74,6 +74,7 @@ export default function SalesPage() {
   const [saleType, setSaleType] = useState<SaleType>("cash");
   const [customerId, setCustomerId] = useState("");
   const [dueDate, setDueDate] = useState("");
+  const [overrideCredit, setOverrideCredit] = useState(false);
   const [walkInName, setWalkInName] = useState("");
   const [walkInPhone, setWalkInPhone] = useState("");
   const [walkInEmail, setWalkInEmail] = useState("");
@@ -182,6 +183,9 @@ export default function SalesPage() {
       if (saleType === "credit" && dueDate) {
         payload.due_date = new Date(`${dueDate}T23:59:59.999`).toISOString();
       }
+      if (saleType === "credit" && overrideCredit) {
+        payload.override_credit = true;
+      }
 
       const res = await api.post("/sales", payload);
       const saved = res.data.data as RecordedSale;
@@ -196,6 +200,7 @@ export default function SalesPage() {
       setItems([]);
       setCustomerId("");
       setDueDate("");
+      setOverrideCredit(false);
       setWalkInName("");
       setWalkInPhone("");
       setWalkInEmail("");
@@ -419,6 +424,15 @@ export default function SalesPage() {
                   value={dueDate}
                   onChange={(e) => setDueDate(e.target.value)}
                 />
+              </label>
+            )}
+            {saleType === "credit" && (
+              <label className="mt-3 flex items-start gap-2 text-xs">
+                <input type="checkbox" className="mt-0.5" checked={overrideCredit} onChange={(e) => setOverrideCredit(e.target.checked)} />
+                <span>
+                  Override credit limit / hold
+                  <span className="block text-subtle">Use only when explicitly approved for this customer.</span>
+                </span>
               </label>
             )}
           </div>

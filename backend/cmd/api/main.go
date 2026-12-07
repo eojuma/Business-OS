@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -11,12 +12,40 @@ import (
 	"time"
 
 	"github.com/businessos/backend/internal/config"
+	"github.com/businessos/backend/internal/modules/invoices"
 	"github.com/businessos/backend/internal/modules/notifications"
 	"github.com/businessos/backend/internal/modules/purchases"
 	"github.com/businessos/backend/internal/router"
 	"github.com/businessos/backend/internal/shared/database"
+	"github.com/businessos/backend/internal/shared/email"
 	"github.com/businessos/backend/internal/shared/migrations"
+	"github.com/google/uuid"
 )
+
+// reminderEmailSender adapts the transactional email sender to the reminder
+// hook used by the dunning sweep.
+type reminderEmailSender struct{ sender email.Sender }
+
+func (a reminderEmailSender) Send(ctx context.Context, to, subject, body string) error {
+	return a.sender.Send(ctx, email.Message{To: to, Subject: subject, Text: body})
+}
+
+// reminderNotifier writes an in-app notification when a reminder is sent.
+type reminderNotifier struct{ repo notifications.Repository }
+
+func (a reminderNotifier) Notify(_ context.Context, businessID, customerID, invoiceID uuid.UUID, invoiceNumber string, daysOverdue int) error {
+	_ = invoiceID
+	entity := customerID
+	return a.repo.Create(&notifications.Notification{
+		BusinessID: businessID,
+		Type:       notifications.TypeCreditReminder,
+		Severity:   notifications.SeverityWarning,
+		Title:      "Payment reminder sent",
+		Message:    fmt.Sprintf("Reminder sent for invoice %s (%d day(s) overdue).", invoiceNumber, daysOverdue),
+		EntityID:   &entity,
+		EntityName: invoiceNumber,
+	})
+}
 
 // main is the entry point for the business-os API server.
 // It loads configuration, connects to the database, runs migrations,
@@ -59,6 +88,10 @@ func main() {
 	// notifications generator above.
 	notifGenerator := notifications.NewGenerator(db)
 	purchases.StartReorderScheduler(db, notifGenerator, 15*time.Minute)
+
+	// Credit dunning: email overdue customers on the configured cadence.
+	mailer := email.NewFromConfig(cfg)
+	invoices.StartReminderScheduler(db, reminderEmailSender{sender: mailer}, reminderNotifier{repo: notifications.NewRepository(db)}, cfg.CreditReminderDays, cfg.CreditReminderInterval)
 
 	engine, waitAuthBackground := router.New(db, cfg)
 

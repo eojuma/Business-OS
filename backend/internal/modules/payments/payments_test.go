@@ -658,12 +658,16 @@ func (m *mockCustomersService) ListPayments(id, businessID uuid.UUID) ([]custome
 func (m *mockCustomersService) FindOrCreateByPhone(uuid.UUID, string, string, string) (*customers.Customer, error) {
 	return nil, nil
 }
-func (m *mockCustomersService) ChargeCreditTx(*gorm.DB, uuid.UUID, uuid.UUID, int64) error {
+func (m *mockCustomersService) ChargeCreditTx(*gorm.DB, uuid.UUID, uuid.UUID, int64, bool) error {
 	return nil
 }
 
 func (m *mockCustomersService) CreditAccountTx(*gorm.DB, uuid.UUID, uuid.UUID, int64) error {
 	return nil
+}
+
+func (m *mockCustomersService) GetAging(context.Context, uuid.UUID, time.Time) (*customers.AgingReport, error) {
+	return nil, nil
 }
 
 // Mock suppliers service

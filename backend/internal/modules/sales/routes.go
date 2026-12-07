@@ -40,6 +40,14 @@ func (a *customerAdapter) ChargeCreditTx(tx *gorm.DB, businessID, customerID uui
 	return err
 }
 
+func (a *customerAdapter) CreditAccountTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64) error {
+	err := a.svc.CreditAccountTx(tx, businessID, customerID, amount)
+	if errors.Is(err, customers.ErrCreditExceedsBalance) {
+		return ErrCreditNoteExceedsBalance
+	}
+	return err
+}
+
 // customerResolverAdapter wraps customers.Service so sales can persist
 // walk-in customer details without importing the customers package.
 type customerResolverAdapter struct {
@@ -75,6 +83,14 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		group.GET("/:id", handler.Get)
 		group.POST("/:id/convert", handler.Convert)
 		group.PATCH("/:id/status", handler.UpdateStatus)
+		group.POST("/:id/returns", handler.CreateReturn)
+		group.GET("/:id/returns", handler.ListReturns)
+	}
+
+	returnsGroup := rg.Group("/returns")
+	{
+		returnsGroup.GET("", handler.ListReturns)
+		returnsGroup.GET("/:id", handler.GetReturn)
 	}
 }
 

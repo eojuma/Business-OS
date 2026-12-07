@@ -31,6 +31,10 @@ func (noopCustomerCharger) ChargeCreditTx(*gorm.DB, uuid.UUID, uuid.UUID, int64)
 	return nil
 }
 
+func (noopCustomerCharger) CreditAccountTx(*gorm.DB, uuid.UUID, uuid.UUID, int64) error {
+	return nil
+}
+
 func setupSalesInvoiceTestDB(t *testing.T) (*gorm.DB, uuid.UUID) {
 	t.Helper()
 	testDBURL := os.Getenv("TEST_DATABASE_URL")

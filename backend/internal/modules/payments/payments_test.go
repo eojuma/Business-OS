@@ -662,6 +662,10 @@ func (m *mockCustomersService) ChargeCreditTx(*gorm.DB, uuid.UUID, uuid.UUID, in
 	return nil
 }
 
+func (m *mockCustomersService) CreditAccountTx(*gorm.DB, uuid.UUID, uuid.UUID, int64) error {
+	return nil
+}
+
 // Mock suppliers service
 type mockSuppliersService struct {
 	paidSupplierID uuid.UUID

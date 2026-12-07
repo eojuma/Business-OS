@@ -16,6 +16,12 @@ type fakeSaleRepository struct {
 	convertErr      error
 	statusTarget    QuotationStatus
 	statusErr       error
+	returned        *Return
+	returnErr       error
+	returns         []Return
+	listReturnErr   error
+	returnByID      *Return
+	getReturnErr    error
 }
 
 func (r *fakeSaleRepository) CreateSale(sale *Sale, lineItems []SaleLineItem, _ InventoryMover, _ CustomerCharger) error {
@@ -43,6 +49,20 @@ func (r *fakeSaleRepository) UpdateQuotationStatus(_, _ uuid.UUID, status Quotat
 		return nil, r.statusErr
 	}
 	return &Sale{Status: &status}, nil
+}
+
+func (r *fakeSaleRepository) CreateReturn(ret *Return, _ []ReturnLineInput, _ InventoryMover, _ CustomerCharger) error {
+	r.created = nil
+	r.returned = ret
+	return r.returnErr
+}
+
+func (r *fakeSaleRepository) ListReturns(_ uuid.UUID, _ *uuid.UUID) ([]Return, error) {
+	return r.returns, r.listReturnErr
+}
+
+func (r *fakeSaleRepository) GetReturn(_, _ uuid.UUID) (*Return, error) {
+	return r.returnByID, r.getReturnErr
 }
 
 type fakeProductLookup struct {
@@ -214,5 +234,76 @@ func TestValidQuotationTransition(t *testing.T) {
 		if got := validQuotationTransition(tc.from, tc.to); got != tc.want {
 			t.Fatalf("validQuotationTransition(%q,%q)=%t, want %t", tc.from, tc.to, got, tc.want)
 		}
+	}
+}
+
+func TestProratedRefundAmount(t *testing.T) {
+	cases := []struct {
+		name                      string
+		discount, subtotal, gross int64
+		want                      int64
+	}{
+		{"no discount", 0, 2000, 500, 500},
+		{"ten percent", 200, 2000, 500, 450},
+		{"rounds", 100, 300, 100, 67},
+		{"zero subtotal", 100, 0, 250, 250},
+	}
+	for _, tc := range cases {
+		if got := proratedRefundAmount(tc.discount, tc.subtotal, tc.gross); got != tc.want {
+			t.Fatalf("%s: got %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCreateReturnRejectsInvalidMethod(t *testing.T) {
+	svc := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil)
+	_, err := svc.CreateReturn(uuid.New(), uuid.New(), CreateReturnInput{
+		RefundMethod: "voucher",
+		Items:        []ReturnLineInput{{SaleLineItemID: uuid.New(), Quantity: 1}},
+	})
+	if !errors.Is(err, ErrInvalidRefundMethod) {
+		t.Fatalf("err = %v, want ErrInvalidRefundMethod", err)
+	}
+}
+
+func TestCreateReturnRejectsEmptyItems(t *testing.T) {
+	svc := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil)
+	_, err := svc.CreateReturn(uuid.New(), uuid.New(), CreateReturnInput{RefundMethod: RefundCash})
+	if !errors.Is(err, ErrInvalidReturnItem) {
+		t.Fatalf("err = %v, want ErrInvalidReturnItem", err)
+	}
+}
+
+func TestCreateReturnPassesInputsToRepo(t *testing.T) {
+	repo := &fakeSaleRepository{}
+	svc := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil)
+	saleID, businessID := uuid.New(), uuid.New()
+
+	ret, err := svc.CreateReturn(saleID, businessID, CreateReturnInput{
+		RefundMethod: RefundCash,
+		Restock:      true,
+		Note:         "damaged",
+		Items:        []ReturnLineInput{{SaleLineItemID: uuid.New(), Quantity: 2}},
+	})
+	if err != nil {
+		t.Fatalf("CreateReturn failed: %v", err)
+	}
+	if repo.returned != ret {
+		t.Fatal("expected repository to receive the return")
+	}
+	if ret.SaleID != saleID || ret.BusinessID != businessID || ret.RefundMethod != RefundCash || !ret.Restock {
+		t.Fatalf("return = %+v", ret)
+	}
+}
+
+func TestCreateReturnPropagatesRepoError(t *testing.T) {
+	repo := &fakeSaleRepository{returnErr: ErrOverReturn}
+	svc := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil)
+	_, err := svc.CreateReturn(uuid.New(), uuid.New(), CreateReturnInput{
+		RefundMethod: RefundCash,
+		Items:        []ReturnLineInput{{SaleLineItemID: uuid.New(), Quantity: 99}},
+	})
+	if !errors.Is(err, ErrOverReturn) {
+		t.Fatalf("err = %v, want ErrOverReturn", err)
 	}
 }

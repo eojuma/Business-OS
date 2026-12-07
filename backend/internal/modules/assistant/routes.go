@@ -9,8 +9,10 @@ import (
 	"github.com/businessos/backend/internal/modules/analytics"
 	"github.com/businessos/backend/internal/modules/customers"
 	"github.com/businessos/backend/internal/modules/inventory"
+	"github.com/businessos/backend/internal/modules/invoices"
 	"github.com/businessos/backend/internal/modules/notifications"
 	"github.com/businessos/backend/internal/modules/products"
+	"github.com/businessos/backend/internal/modules/purchases"
 	"github.com/businessos/backend/internal/modules/sales"
 	"github.com/businessos/backend/internal/modules/suppliers"
 	"github.com/gin-gonic/gin"
@@ -189,6 +191,53 @@ func (a *payablesAdapter) SuppliersOwed(businessID uuid.UUID) ([]SupplierDebtInf
 	return infos, nil
 }
 
+// salesTrendAdapter wraps analytics.Service for trend and comparison queries.
+type salesTrendAdapter struct {
+	svc analytics.Service
+}
+
+func (a *salesTrendAdapter) SalesSeries(businessID uuid.UUID, from, to time.Time, granularity string) ([]analytics.SeriesPoint, error) {
+	return a.svc.SalesSeries(businessID, from, to, granularity)
+}
+
+func (a *salesTrendAdapter) ComparePeriods(businessID uuid.UUID, from1, to1, from2, to2 time.Time) (*analytics.Comparison, error) {
+	return a.svc.ComparePeriods(businessID, from1, to1, from2, to2)
+}
+
+// expenseAdapter wraps purchases.Service for expense and supplier performance queries.
+type expenseAdapter struct {
+	svc purchases.Service
+}
+
+func (a *expenseAdapter) PurchaseTotal(businessID uuid.UUID, from, to time.Time) (int64, error) {
+	return a.svc.PurchaseTotal(businessID, from, to)
+}
+
+func (a *expenseAdapter) PurchaseBySupplier(businessID uuid.UUID, from, to time.Time) ([]purchases.SupplierSpend, error) {
+	return a.svc.PurchaseBySupplier(businessID, from, to)
+}
+
+// invoiceAdapter wraps the invoice repository to expose unsettled invoices for
+// receivables aging. It is read-only.
+type invoiceAdapter struct {
+	repo invoices.Repository
+}
+
+func (a *invoiceAdapter) OpenInvoices(businessID uuid.UUID) ([]OpenInvoiceInfo, error) {
+	list, err := a.repo.ListOpen(businessID)
+	if err != nil {
+		return nil, err
+	}
+	infos := make([]OpenInvoiceInfo, 0, len(list))
+	for _, inv := range list {
+		infos = append(infos, OpenInvoiceInfo{
+			Remaining: inv.RemainingBalance,
+			DueDate:   inv.DueDate,
+		})
+	}
+	return infos, nil
+}
+
 func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	productsRepo := products.NewRepository(db)
 	salesRepo := sales.NewRepository(db)
@@ -196,6 +245,8 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	customersRepo := customers.NewRepository(db)
 	suppliersRepo := suppliers.NewRepository(db)
 	customersSvc := customers.NewService(customersRepo)
+	purchasesRepo := purchases.NewRepository(db)
+	purchasesSvc := purchases.NewService(purchasesRepo, inventoryRepo, suppliersRepo, productsRepo)
 
 	inventoryMover := sales.NewInventoryAdapter(inventoryRepo)
 	customerCharger := sales.NewCustomerAdapter(customersSvc)
@@ -209,8 +260,11 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	inventoryReader := &inventoryAdapter{repo: inventoryRepo}
 	receivablesReader := &receivablesAdapter{repo: customersRepo}
 	payablesReader := &payablesAdapter{repo: suppliersRepo}
+	salesTrendReader := &salesTrendAdapter{svc: analytics.NewService(analytics.NewRepository(db))}
+	expenseReader := &expenseAdapter{svc: purchasesSvc}
+	invoiceReader := &invoiceAdapter{repo: invoices.NewRepository(db)}
 
-	svc := NewService(ai, productLister, saleCreator, analyticsReader, inventoryReader, receivablesReader, payablesReader)
+	svc := NewService(ai, productLister, saleCreator, analyticsReader, inventoryReader, receivablesReader, payablesReader, salesTrendReader, expenseReader, invoiceReader)
 	handler := NewHandler(svc)
 
 	group := rg.Group("/assistant")

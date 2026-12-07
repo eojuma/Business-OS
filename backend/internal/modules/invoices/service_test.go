@@ -32,6 +32,13 @@ func (f *fakeRepository) List(businessID uuid.UUID, filter ListFilter, now time.
 	return []Invoice{*f.invoice}, 1, nil
 }
 
+func (f *fakeRepository) ListOpen(businessID uuid.UUID) ([]Invoice, error) {
+	if f.invoice == nil {
+		return nil, nil
+	}
+	return []Invoice{*f.invoice}, nil
+}
+
 func (f *fakeRepository) RecordPayment(id, businessID uuid.UUID, payment *InvoicePayment) (*Invoice, error) {
 	f.payment = payment
 	if f.recordErr != nil {

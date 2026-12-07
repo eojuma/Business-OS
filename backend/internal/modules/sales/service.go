@@ -10,15 +10,21 @@ import (
 )
 
 var (
-	ErrEmptySale             = errors.New("a sale must have at least one line item")
-	ErrProductNotFound       = errors.New("one or more products not found")
-	ErrInsufficientStock     = errors.New("insufficient stock for this sale")
-	ErrCreditLimitExceeded   = errors.New("this sale would exceed the customer's credit limit")
-	ErrInvalidSaleItem       = errors.New("sale quantities must be positive")
-	ErrInvalidDiscount       = errors.New("discount cannot be negative or exceed the sale subtotal")
-	ErrInvalidSaleType       = errors.New("sale_type must be cash, credit or quotation")
-	ErrCreditNeedsCustomer   = errors.New("a credit sale requires a customer")
-	ErrCustomerResolveFailed = errors.New("failed to save the walk-in customer details")
+	ErrEmptySale               = errors.New("a sale must have at least one line item")
+	ErrProductNotFound         = errors.New("one or more products not found")
+	ErrInsufficientStock       = errors.New("insufficient stock for this sale")
+	ErrCreditLimitExceeded     = errors.New("this sale would exceed the customer's credit limit")
+	ErrInvalidSaleItem         = errors.New("sale quantities must be positive")
+	ErrInvalidDiscount         = errors.New("discount cannot be negative or exceed the sale subtotal")
+	ErrInvalidSaleType         = errors.New("sale_type must be cash, credit or quotation")
+	ErrCreditNeedsCustomer     = errors.New("a credit sale requires a customer")
+	ErrCustomerResolveFailed   = errors.New("failed to save the walk-in customer details")
+	ErrQuotationNotFound       = errors.New("quotation not found")
+	ErrAlreadyConverted        = errors.New("this quotation has already been converted")
+	ErrQuotationExpired        = errors.New("this quotation has expired and cannot be converted")
+	ErrInvalidStatusTransition = errors.New("invalid quotation status transition")
+	ErrNotAQuotation           = errors.New("this sale is not a quotation")
+	ErrInvalidStatusFilter     = errors.New("status must be draft, sent, accepted or expired")
 )
 
 type ProductLookup interface {
@@ -47,13 +53,30 @@ type CreateSaleInput struct {
 	Discount       int64
 	Note           string
 	InvoiceDueDate *time.Time
+	ValidUntil     *time.Time // quotations only
 	Items          []SaleItemInput
+}
+
+// ConvertInput selects the target of a quotation conversion. Empty SaleType
+// defaults to a credit sale.
+type ConvertInput struct {
+	SaleType       SaleType
+	InvoiceDueDate *time.Time
+}
+
+// ListFilter narrows the sale list. Status matches the effective status, so
+// "expired" selects draft/sent quotations past their validity date.
+type ListFilter struct {
+	SaleType SaleType
+	Status   QuotationStatus
 }
 
 type Service interface {
 	CreateSale(input CreateSaleInput) (*Sale, error)
 	Get(id, businessID uuid.UUID) (*Sale, error)
-	List(businessID uuid.UUID) ([]Sale, error)
+	List(businessID uuid.UUID, filter ListFilter) ([]Sale, error)
+	ConvertQuotation(id, businessID uuid.UUID, input ConvertInput) (*Sale, error)
+	UpdateQuotationStatus(id, businessID uuid.UUID, status QuotationStatus) (*Sale, error)
 }
 
 // LowStockNotifier is the narrow hook sales needs from the notifications
@@ -126,6 +149,15 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 		Note:           input.Note,
 		InvoiceDueDate: input.InvoiceDueDate,
 	}
+	if saleType == SaleTypeQuotation {
+		status := QuotationDraft
+		sale.Status = &status
+		validUntil := time.Now().AddDate(0, 0, 14)
+		if input.ValidUntil != nil {
+			validUntil = *input.ValidUntil
+		}
+		sale.ValidUntil = &validUntil
+	}
 
 	lineItems := make([]SaleLineItem, 0, len(input.Items))
 	var total int64
@@ -189,6 +221,53 @@ func (s *service) Get(id, businessID uuid.UUID) (*Sale, error) {
 	return s.repo.FindByID(id, businessID)
 }
 
-func (s *service) List(businessID uuid.UUID) ([]Sale, error) {
-	return s.repo.List(businessID)
+func (s *service) List(businessID uuid.UUID, filter ListFilter) ([]Sale, error) {
+	if filter.SaleType != "" && !filter.SaleType.Valid() {
+		return nil, ErrInvalidSaleType
+	}
+	if filter.Status != "" {
+		switch filter.Status {
+		case QuotationDraft, QuotationSent, QuotationAccepted, QuotationExpired:
+		default:
+			return nil, ErrInvalidStatusFilter
+		}
+	}
+	return s.repo.List(businessID, filter)
+}
+
+// ConvertQuotation turns an accepted/draft/sent quotation into a real sale and
+// invoice, preserving the quotation's line items, prices and discount. The
+// conversion is atomic and marks the quotation accepted with a back-reference.
+func (s *service) ConvertQuotation(id, businessID uuid.UUID, input ConvertInput) (*Sale, error) {
+	target := input.SaleType
+	if target == "" {
+		target = SaleTypeCredit
+	}
+	if target != SaleTypeCash && target != SaleTypeCredit {
+		return nil, ErrInvalidSaleType
+	}
+
+	sale, err := s.repo.ConvertQuotation(id, businessID, target, input.InvoiceDueDate, s.inventory, s.customers)
+	if err != nil {
+		return nil, err
+	}
+
+	if s.notifier != nil && sale != nil {
+		for _, item := range sale.LineItems {
+			if nerr := s.notifier.NotifyProductLowStock(businessID, item.ProductID); nerr != nil {
+				log.Printf("sales: low-stock notification failed: %v", nerr)
+			}
+		}
+	}
+
+	return sale, nil
+}
+
+// UpdateQuotationStatus moves a quotation through draft -> sent -> accepted.
+// Conversion is the only way to reach a converted/child sale.
+func (s *service) UpdateQuotationStatus(id, businessID uuid.UUID, status QuotationStatus) (*Sale, error) {
+	if status != QuotationDraft && status != QuotationSent && status != QuotationAccepted {
+		return nil, ErrInvalidStatusTransition
+	}
+	return s.repo.UpdateQuotationStatus(id, businessID, status)
 }

@@ -72,6 +72,8 @@ var routePermissions = map[string]Permission{
 	"POST /api/v1/sales":                               SalesCreate,
 	"GET /api/v1/sales":                                SalesRead,
 	"GET /api/v1/sales/:id":                            SalesRead,
+	"POST /api/v1/sales/:id/convert":                   SalesCreate,
+	"PATCH /api/v1/sales/:id/status":                   SalesCreate,
 	"POST /api/v1/suppliers":                           SupplierManage,
 	"GET /api/v1/suppliers":                            SupplierRead,
 	"GET /api/v1/suppliers/aging":                      SupplierRead,

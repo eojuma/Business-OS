@@ -1,8 +1,16 @@
 package sales
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/businessos/backend/internal/shared/middleware"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 func TestParseSaleDate(t *testing.T) {
@@ -25,5 +33,109 @@ func TestParseSaleDate(t *testing.T) {
 
 	if _, err := parseSaleDate("not-a-date"); err == nil {
 		t.Fatal("expected an invalid date to fail")
+	}
+}
+
+type fakeSaleService struct {
+	convertErr error
+	statusErr  error
+	listErr    error
+	converted  *Sale
+	listFilter ListFilter
+}
+
+func (f *fakeSaleService) CreateSale(CreateSaleInput) (*Sale, error) { return nil, nil }
+func (f *fakeSaleService) Get(uuid.UUID, uuid.UUID) (*Sale, error)   { return nil, nil }
+func (f *fakeSaleService) List(_ uuid.UUID, filter ListFilter) ([]Sale, error) {
+	f.listFilter = filter
+	return nil, f.listErr
+}
+func (f *fakeSaleService) ConvertQuotation(_, _ uuid.UUID, _ ConvertInput) (*Sale, error) {
+	if f.convertErr != nil {
+		return nil, f.convertErr
+	}
+	return f.converted, nil
+}
+func (f *fakeSaleService) UpdateQuotationStatus(_, _ uuid.UUID, _ QuotationStatus) (*Sale, error) {
+	return nil, f.statusErr
+}
+
+func runSaleHandler(t *testing.T, handler gin.HandlerFunc, method, target, body string, id uuid.UUID) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "id", Value: id.String()}}
+	c.Set(middleware.ContextBusinessIDKey, uuid.NewString())
+	req := httptest.NewRequestWithContext(context.Background(), method, target, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	c.Request = req
+	handler(c)
+	return w
+}
+
+func TestHandlerConvertMapsErrors(t *testing.T) {
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{ErrQuotationNotFound, http.StatusNotFound},
+		{ErrAlreadyConverted, http.StatusConflict},
+		{ErrQuotationExpired, http.StatusConflict},
+		{ErrNotAQuotation, http.StatusBadRequest},
+		{ErrCreditNeedsCustomer, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		h := NewHandler(&fakeSaleService{convertErr: tc.err})
+		w := runSaleHandler(t, h.Convert, http.MethodPost, "/", `{"sale_type":"credit"}`, uuid.New())
+		if w.Code != tc.want {
+			t.Fatalf("%v: status = %d, want %d", tc.err, w.Code, tc.want)
+		}
+	}
+}
+
+func TestHandlerConvertSuccess(t *testing.T) {
+	h := NewHandler(&fakeSaleService{converted: &Sale{}})
+	w := runSaleHandler(t, h.Convert, http.MethodPost, "/", `{"sale_type":"cash"}`, uuid.New())
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", w.Code)
+	}
+}
+
+func TestHandlerUpdateStatusMapsErrors(t *testing.T) {
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{ErrQuotationNotFound, http.StatusNotFound},
+		{ErrAlreadyConverted, http.StatusConflict},
+		{ErrInvalidStatusTransition, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		h := NewHandler(&fakeSaleService{statusErr: tc.err})
+		w := runSaleHandler(t, h.UpdateStatus, http.MethodPatch, "/", `{"status":"sent"}`, uuid.New())
+		if w.Code != tc.want {
+			t.Fatalf("%v: status = %d, want %d", tc.err, w.Code, tc.want)
+		}
+	}
+}
+
+func TestHandlerListRejectsInvalidFilter(t *testing.T) {
+	h := NewHandler(&fakeSaleService{listErr: ErrInvalidStatusFilter})
+	w := runSaleHandler(t, h.List, http.MethodGet, "/?status=pending", "", uuid.New())
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+}
+
+func TestHandlerListPassesFilter(t *testing.T) {
+	svc := &fakeSaleService{}
+	h := NewHandler(svc)
+	w := runSaleHandler(t, h.List, http.MethodGet, "/?type=quotation&status=sent", "", uuid.New())
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if svc.listFilter.SaleType != SaleTypeQuotation || svc.listFilter.Status != QuotationSent {
+		t.Fatalf("filter = %+v, want quotation/sent", svc.listFilter)
 	}
 }

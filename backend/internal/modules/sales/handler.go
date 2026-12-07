@@ -37,7 +37,17 @@ type createSaleRequest struct {
 	Discount   int64             `json:"discount"`
 	Note       string            `json:"note"`
 	DueDate    *string           `json:"due_date"`
+	ValidUntil *string           `json:"valid_until"`
 	Items      []saleItemRequest `json:"items" binding:"required,min=1"`
+}
+
+type convertQuotationRequest struct {
+	SaleType string  `json:"sale_type"`
+	DueDate  *string `json:"due_date"`
+}
+
+type updateStatusRequest struct {
+	Status string `json:"status" binding:"required"`
 }
 
 func (h *Handler) Create(c *gin.Context) {
@@ -86,6 +96,16 @@ func (h *Handler) Create(c *gin.Context) {
 		dueDate = &parsed
 	}
 
+	var validUntil *time.Time
+	if req.ValidUntil != nil && *req.ValidUntil != "" {
+		parsed, err := parseSaleDate(*req.ValidUntil)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid valid_until")
+			return
+		}
+		validUntil = &parsed
+	}
+
 	var walkIn *WalkInCustomerInput
 	if req.WalkIn != nil {
 		walkIn = &WalkInCustomerInput{
@@ -103,6 +123,7 @@ func (h *Handler) Create(c *gin.Context) {
 		Discount:       req.Discount,
 		Note:           req.Note,
 		InvoiceDueDate: dueDate,
+		ValidUntil:     validUntil,
 		Items:          items,
 	})
 	if err != nil {
@@ -153,13 +174,119 @@ func (h *Handler) List(c *gin.Context) {
 		return
 	}
 
-	sales, err := h.service.List(businessID)
+	filter := ListFilter{
+		SaleType: SaleType(c.Query("type")),
+		Status:   QuotationStatus(c.Query("status")),
+	}
+
+	sales, err := h.service.List(businessID, filter)
 	if err != nil {
-		response.Error(c, http.StatusInternalServerError, "failed to list sales")
+		switch {
+		case errors.Is(err, ErrInvalidSaleType), errors.Is(err, ErrInvalidStatusFilter):
+			response.Error(c, http.StatusBadRequest, err.Error())
+		default:
+			response.Error(c, http.StatusInternalServerError, "failed to list sales")
+		}
 		return
 	}
 
 	response.Success(c, http.StatusOK, sales)
+}
+
+// Convert turns an accepted/draft/sent quotation into a cash or credit sale.
+func (h *Handler) Convert(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid sale id")
+		return
+	}
+
+	var req convertQuotationRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var dueDate *time.Time
+	if req.DueDate != nil && *req.DueDate != "" {
+		parsed, err := parseSaleDate(*req.DueDate)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid due_date")
+			return
+		}
+		dueDate = &parsed
+	}
+
+	sale, err := h.service.ConvertQuotation(id, businessID, ConvertInput{
+		SaleType:       SaleType(req.SaleType),
+		InvoiceDueDate: dueDate,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrQuotationNotFound):
+			response.Error(c, http.StatusNotFound, err.Error())
+		case errors.Is(err, ErrAlreadyConverted):
+			response.Error(c, http.StatusConflict, err.Error())
+		case errors.Is(err, ErrQuotationExpired):
+			response.Error(c, http.StatusConflict, err.Error())
+		case errors.Is(err, ErrNotAQuotation), errors.Is(err, ErrInvalidSaleType),
+			errors.Is(err, ErrCreditNeedsCustomer), errors.Is(err, ErrEmptySale):
+			response.Error(c, http.StatusBadRequest, err.Error())
+		case errors.Is(err, ErrInsufficientStock):
+			response.Error(c, http.StatusBadRequest, err.Error())
+		case errors.Is(err, ErrCreditLimitExceeded):
+			response.Error(c, http.StatusBadRequest, err.Error())
+		default:
+			response.Error(c, http.StatusInternalServerError, "failed to convert quotation")
+		}
+		return
+	}
+
+	response.Success(c, http.StatusCreated, sale)
+}
+
+// UpdateStatus advances a quotation through its lifecycle.
+func (h *Handler) UpdateStatus(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid sale id")
+		return
+	}
+
+	var req updateStatusRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	sale, err := h.service.UpdateQuotationStatus(id, businessID, QuotationStatus(req.Status))
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrQuotationNotFound):
+			response.Error(c, http.StatusNotFound, err.Error())
+		case errors.Is(err, ErrAlreadyConverted), errors.Is(err, ErrQuotationExpired):
+			response.Error(c, http.StatusConflict, err.Error())
+		case errors.Is(err, ErrNotAQuotation), errors.Is(err, ErrInvalidStatusTransition):
+			response.Error(c, http.StatusBadRequest, err.Error())
+		default:
+			response.Error(c, http.StatusInternalServerError, "failed to update quotation status")
+		}
+		return
+	}
+
+	response.Success(c, http.StatusOK, sale)
 }
 
 // parseSaleDate accepts an RFC3339 timestamp or a date-only value.

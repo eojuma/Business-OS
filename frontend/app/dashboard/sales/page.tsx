@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { PageHeader, formatMoney } from "@/components/app-shell";
 import { QuotationsPanel } from "@/components/quotations-panel";
+import { ReturnsPanel } from "@/components/returns-panel";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { QRCodeSVG } from "qrcode.react";
@@ -61,7 +62,7 @@ export default function SalesPage() {
   const { can } = usePermissions();
   const canCreate = can(PERMISSIONS.salesCreate);
   const canRead = can(PERMISSIONS.salesRead);
-  const [tab, setTab] = useState<"sale" | "quotations">(can(PERMISSIONS.salesCreate) ? "sale" : "quotations");
+  const [tab, setTab] = useState<"sale" | "quotations" | "returns">(can(PERMISSIONS.salesCreate) ? "sale" : "quotations");
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [business, setBusiness] = useState<Business | null>(null);
@@ -224,6 +225,9 @@ export default function SalesPage() {
       <button type="button" onClick={() => setTab("quotations")} className={tab === "quotations" ? "btn-primary" : "btn-secondary"}>
         Quotations
       </button>
+      <button type="button" onClick={() => setTab("returns")} className={tab === "returns" ? "btn-primary" : "btn-secondary"}>
+        Returns
+      </button>
     </div>
   );
 
@@ -237,6 +241,20 @@ export default function SalesPage() {
         />
         {tabs}
         <QuotationsPanel />
+      </>
+    );
+  }
+
+  if (tab === "returns") {
+    return (
+      <>
+        <PageHeader
+          eyebrow="Operations"
+          title="Returns"
+          description="Return sold items, restock them, and record the refund."
+        />
+        {tabs}
+        <ReturnsPanel />
       </>
     );
   }

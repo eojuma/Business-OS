@@ -48,7 +48,28 @@ func (r *repository) Overview(id uuid.UUID, from, to time.Time) (*Overview, erro
 	if err := r.db.Table("sale_line_items li").Select("COALESCE(SUM(li.quantity),0) units_sold, COALESCE(SUM(li.quantity * li.unit_cost),0) cost_of_goods").Joins("JOIN sales s ON s.id = li.sale_id").Where("s.business_id = ? AND s.created_at BETWEEN ? AND ?", id, from, to).Row().Scan(&out.UnitsSold, &costOfGoods); err != nil {
 		return nil, err
 	}
-	out.Profit = out.Revenue - costOfGoods
+
+	// Net completed customer returns out of revenue, units and cost.
+	var returnedRefund, returnedUnits, returnedCost int64
+	if err := r.db.Raw(`
+		SELECT COALESCE(SUM(refund_amount),0)
+		FROM sale_returns
+		WHERE business_id = ? AND status = 'completed' AND created_at BETWEEN ? AND ?
+	`, id, from, to).Scan(&returnedRefund).Error; err != nil {
+		return nil, err
+	}
+	if err := r.db.Raw(`
+		SELECT COALESCE(SUM(ri.quantity),0), COALESCE(SUM(ri.quantity * ri.unit_cost),0)
+		FROM sale_return_items ri
+		JOIN sale_returns r ON r.id = ri.return_id
+		WHERE r.business_id = ? AND r.status = 'completed' AND r.created_at BETWEEN ? AND ?
+	`, id, from, to).Row().Scan(&returnedUnits, &returnedCost); err != nil {
+		return nil, err
+	}
+	out.Revenue -= returnedRefund
+	out.UnitsSold -= returnedUnits
+	out.Profit = out.Revenue - (costOfGoods - returnedCost)
+
 	if out.SaleCount > 0 {
 		out.AverageSale = out.Revenue / out.SaleCount
 	}
@@ -65,7 +86,34 @@ func (r *repository) Overview(id uuid.UUID, from, to time.Time) (*Overview, erro
 }
 func (r *repository) TopProducts(id uuid.UUID, from, to time.Time, limit int) ([]ProductPerformance, error) {
 	var out []ProductPerformance
-	err := r.db.Table("sale_line_items li").Select("li.product_id, p.name product_name, SUM(li.quantity) quantity_sold, SUM(li.subtotal) revenue, SUM(li.subtotal - (li.quantity * li.unit_cost)) profit").Joins("JOIN sales s ON s.id = li.sale_id").Joins("JOIN products p ON p.id = li.product_id").Where("s.business_id = ? AND s.created_at BETWEEN ? AND ?", id, from, to).Group("li.product_id, p.name").Order("profit desc").Limit(limit).Scan(&out).Error
+	err := r.db.Raw(`
+		SELECT product_id, product_name,
+		       SUM(quantity_sold) AS quantity_sold,
+		       SUM(revenue) AS revenue,
+		       SUM(profit) AS profit
+		FROM (
+			SELECT li.product_id AS product_id, p.name AS product_name,
+			       li.quantity AS quantity_sold,
+			       li.subtotal AS revenue,
+			       li.subtotal - (li.quantity * li.unit_cost) AS profit
+			FROM sale_line_items li
+			JOIN sales s ON s.id = li.sale_id
+			JOIN products p ON p.id = li.product_id
+			WHERE s.business_id = ? AND s.created_at BETWEEN ? AND ?
+			UNION ALL
+			SELECT ri.product_id, p.name,
+			       -ri.quantity,
+			       -ri.net_amount,
+			       -(ri.net_amount - (ri.quantity * ri.unit_cost))
+			FROM sale_return_items ri
+			JOIN sale_returns r ON r.id = ri.return_id
+			JOIN products p ON p.id = ri.product_id
+			WHERE r.business_id = ? AND r.status = 'completed' AND r.created_at BETWEEN ? AND ?
+		) t
+		GROUP BY product_id, product_name
+		ORDER BY profit DESC
+		LIMIT ?
+	`, id, from, to, id, from, to, limit).Scan(&out).Error
 	return out, err
 }
 func (r *repository) SlowMoving(id uuid.UUID, cutoff time.Time) ([]SlowMovingProduct, error) {

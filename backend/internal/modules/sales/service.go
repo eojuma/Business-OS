@@ -10,21 +10,27 @@ import (
 )
 
 var (
-	ErrEmptySale               = errors.New("a sale must have at least one line item")
-	ErrProductNotFound         = errors.New("one or more products not found")
-	ErrInsufficientStock       = errors.New("insufficient stock for this sale")
-	ErrCreditLimitExceeded     = errors.New("this sale would exceed the customer's credit limit")
-	ErrInvalidSaleItem         = errors.New("sale quantities must be positive")
-	ErrInvalidDiscount         = errors.New("discount cannot be negative or exceed the sale subtotal")
-	ErrInvalidSaleType         = errors.New("sale_type must be cash, credit or quotation")
-	ErrCreditNeedsCustomer     = errors.New("a credit sale requires a customer")
-	ErrCustomerResolveFailed   = errors.New("failed to save the walk-in customer details")
-	ErrQuotationNotFound       = errors.New("quotation not found")
-	ErrAlreadyConverted        = errors.New("this quotation has already been converted")
-	ErrQuotationExpired        = errors.New("this quotation has expired and cannot be converted")
-	ErrInvalidStatusTransition = errors.New("invalid quotation status transition")
-	ErrNotAQuotation           = errors.New("this sale is not a quotation")
-	ErrInvalidStatusFilter     = errors.New("status must be draft, sent, accepted or expired")
+	ErrEmptySale                = errors.New("a sale must have at least one line item")
+	ErrProductNotFound          = errors.New("one or more products not found")
+	ErrInsufficientStock        = errors.New("insufficient stock for this sale")
+	ErrCreditLimitExceeded      = errors.New("this sale would exceed the customer's credit limit")
+	ErrInvalidSaleItem          = errors.New("sale quantities must be positive")
+	ErrInvalidDiscount          = errors.New("discount cannot be negative or exceed the sale subtotal")
+	ErrInvalidSaleType          = errors.New("sale_type must be cash, credit or quotation")
+	ErrCreditNeedsCustomer      = errors.New("a credit sale requires a customer")
+	ErrCustomerResolveFailed    = errors.New("failed to save the walk-in customer details")
+	ErrQuotationNotFound        = errors.New("quotation not found")
+	ErrAlreadyConverted         = errors.New("this quotation has already been converted")
+	ErrQuotationExpired         = errors.New("this quotation has expired and cannot be converted")
+	ErrInvalidStatusTransition  = errors.New("invalid quotation status transition")
+	ErrNotAQuotation            = errors.New("this sale is not a quotation")
+	ErrInvalidStatusFilter      = errors.New("status must be draft, sent, accepted or expired")
+	ErrNotReturnableSale        = errors.New("this sale cannot be returned")
+	ErrReturnNotFound           = errors.New("return not found")
+	ErrInvalidReturnItem        = errors.New("returns must reference sale lines with a positive quantity")
+	ErrOverReturn               = errors.New("return quantity exceeds the amount still returnable")
+	ErrCreditNoteExceedsBalance = errors.New("credit note exceeds the customer's outstanding balance; use a cash refund for the remainder")
+	ErrInvalidRefundMethod      = errors.New("refund_method must be cash or credit_note")
 )
 
 type ProductLookup interface {
@@ -64,6 +70,20 @@ type ConvertInput struct {
 	InvoiceDueDate *time.Time
 }
 
+// ReturnLineInput selects a sale line and quantity to return.
+type ReturnLineInput struct {
+	SaleLineItemID uuid.UUID
+	Quantity       int64
+}
+
+// CreateReturnInput describes a customer return. Restock defaults to true.
+type CreateReturnInput struct {
+	RefundMethod RefundMethod
+	Restock      bool
+	Note         string
+	Items        []ReturnLineInput
+}
+
 // ListFilter narrows the sale list. Status matches the effective status, so
 // "expired" selects draft/sent quotations past their validity date.
 type ListFilter struct {
@@ -77,6 +97,9 @@ type Service interface {
 	List(businessID uuid.UUID, filter ListFilter) ([]Sale, error)
 	ConvertQuotation(id, businessID uuid.UUID, input ConvertInput) (*Sale, error)
 	UpdateQuotationStatus(id, businessID uuid.UUID, status QuotationStatus) (*Sale, error)
+	CreateReturn(saleID, businessID uuid.UUID, input CreateReturnInput) (*Return, error)
+	ListReturns(businessID uuid.UUID, saleID *uuid.UUID) ([]Return, error)
+	GetReturn(id, businessID uuid.UUID) (*Return, error)
 }
 
 // LowStockNotifier is the narrow hook sales needs from the notifications
@@ -270,4 +293,35 @@ func (s *service) UpdateQuotationStatus(id, businessID uuid.UUID, status Quotati
 		return nil, ErrInvalidStatusTransition
 	}
 	return s.repo.UpdateQuotationStatus(id, businessID, status)
+}
+
+// CreateReturn records a completed customer return against a sale. Amounts are
+// computed from the underlying lines inside the repository transaction so the
+// refund is always consistent with what was sold.
+func (s *service) CreateReturn(saleID, businessID uuid.UUID, input CreateReturnInput) (*Return, error) {
+	if !input.RefundMethod.Valid() {
+		return nil, ErrInvalidRefundMethod
+	}
+	if len(input.Items) == 0 {
+		return nil, ErrInvalidReturnItem
+	}
+	ret := &Return{
+		BusinessID:   businessID,
+		SaleID:       saleID,
+		RefundMethod: input.RefundMethod,
+		Restock:      input.Restock,
+		Note:         input.Note,
+	}
+	if err := s.repo.CreateReturn(ret, input.Items, s.inventory, s.customers); err != nil {
+		return nil, err
+	}
+	return ret, nil
+}
+
+func (s *service) ListReturns(businessID uuid.UUID, saleID *uuid.UUID) ([]Return, error) {
+	return s.repo.ListReturns(businessID, saleID)
+}
+
+func (s *service) GetReturn(id, businessID uuid.UUID) (*Return, error) {
+	return s.repo.GetReturn(id, businessID)
 }

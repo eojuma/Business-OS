@@ -301,3 +301,124 @@ func parseSaleDate(value string) (time.Time, error) {
 	// A date-only due date means the whole calendar day, not its midnight.
 	return parsed.Add(24*time.Hour - time.Nanosecond), nil
 }
+
+type returnLineRequest struct {
+	SaleLineItemID string `json:"sale_line_item_id" binding:"required,uuid"`
+	Quantity       int64  `json:"quantity" binding:"required,gt=0"`
+}
+
+type createReturnRequest struct {
+	RefundMethod string              `json:"refund_method" binding:"required"`
+	Restock      *bool               `json:"restock"`
+	Note         string              `json:"note"`
+	Items        []returnLineRequest `json:"items" binding:"required,min=1"`
+}
+
+// CreateReturn records a customer return against a sale.
+func (h *Handler) CreateReturn(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	saleID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid sale id")
+		return
+	}
+
+	var req createReturnRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	items := make([]ReturnLineInput, 0, len(req.Items))
+	for _, item := range req.Items {
+		lineID, err := uuid.Parse(item.SaleLineItemID)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid sale_line_item_id")
+			return
+		}
+		items = append(items, ReturnLineInput{SaleLineItemID: lineID, Quantity: item.Quantity})
+	}
+
+	restock := true
+	if req.Restock != nil {
+		restock = *req.Restock
+	}
+
+	ret, err := h.service.CreateReturn(saleID, businessID, CreateReturnInput{
+		RefundMethod: RefundMethod(req.RefundMethod),
+		Restock:      restock,
+		Note:         req.Note,
+		Items:        items,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrNotReturnableSale):
+			response.Error(c, http.StatusNotFound, err.Error())
+		case errors.Is(err, ErrInvalidRefundMethod), errors.Is(err, ErrInvalidReturnItem),
+			errors.Is(err, ErrOverReturn), errors.Is(err, ErrCreditNoteExceedsBalance):
+			response.Error(c, http.StatusBadRequest, err.Error())
+		default:
+			response.Error(c, http.StatusInternalServerError, "failed to record return")
+		}
+		return
+	}
+
+	response.Success(c, http.StatusCreated, ret)
+}
+
+// ListReturns lists returns, optionally scoped by sale_id.
+func (h *Handler) ListReturns(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	var saleID *uuid.UUID
+	if raw := c.Query("sale_id"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid sale_id")
+			return
+		}
+		saleID = &parsed
+	}
+
+	returns, err := h.service.ListReturns(businessID, saleID)
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "failed to list returns")
+		return
+	}
+	response.Success(c, http.StatusOK, returns)
+}
+
+// GetReturn returns a single return with its items.
+func (h *Handler) GetReturn(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid return id")
+		return
+	}
+
+	ret, err := h.service.GetReturn(id, businessID)
+	if err != nil {
+		if errors.Is(err, ErrReturnNotFound) {
+			response.Error(c, http.StatusNotFound, err.Error())
+			return
+		}
+		response.Error(c, http.StatusInternalServerError, "failed to fetch return")
+		return
+	}
+	response.Success(c, http.StatusOK, ret)
+}

@@ -45,10 +45,12 @@ func (r *repository) DeleteExpense(id, businessID uuid.UUID) error {
 }
 func (r *repository) Summary(businessID uuid.UUID, from, to time.Time) (*Summary, error) {
 	var summary Summary
-	if err := r.db.Table("sales").Select("COALESCE(SUM(total_amount), 0)").Where("business_id = ? AND created_at BETWEEN ? AND ?", businessID, from, to).Scan(&summary.Revenue).Error; err != nil {
+	var grossRevenue int64
+	if err := r.db.Table("sales").Select("COALESCE(SUM(total_amount), 0)").Where("business_id = ? AND created_at BETWEEN ? AND ?", businessID, from, to).Scan(&grossRevenue).Error; err != nil {
 		return nil, err
 	}
-	if err := r.db.Table("sale_line_items li").Select("COALESCE(SUM(li.quantity * li.unit_cost), 0)").Joins("JOIN sales s ON s.id = li.sale_id").Where("s.business_id = ? AND s.created_at BETWEEN ? AND ?", businessID, from, to).Scan(&summary.CostOfGoods).Error; err != nil {
+	var costOfGoods int64
+	if err := r.db.Table("sale_line_items li").Select("COALESCE(SUM(li.quantity * li.unit_cost), 0)").Joins("JOIN sales s ON s.id = li.sale_id").Where("s.business_id = ? AND s.created_at BETWEEN ? AND ?", businessID, from, to).Scan(&costOfGoods).Error; err != nil {
 		return nil, err
 	}
 	if err := r.db.Table("expenses").Select("COALESCE(SUM(amount), 0)").Where("business_id = ? AND incurred_at BETWEEN ? AND ?", businessID, from, to).Scan(&summary.Expenses).Error; err != nil {
@@ -57,8 +59,37 @@ func (r *repository) Summary(businessID uuid.UUID, from, to time.Time) (*Summary
 	if err := r.db.Table("purchases").Select("COALESCE(SUM(amount_paid), 0)").Where("business_id = ? AND status = 'received' AND received_at BETWEEN ? AND ?", businessID, from, to).Scan(&summary.PurchasePayments).Error; err != nil {
 		return nil, err
 	}
+
+	// Completed customer returns reduce revenue and cost of goods. Only cash
+	// refunds leave the business; credit notes settle against receivables.
+	var refundedRevenue, returnedCost, cashRefunds int64
+	if err := r.db.Raw(`
+		SELECT COALESCE(SUM(refund_amount), 0)
+		FROM sale_returns
+		WHERE business_id = ? AND status = 'completed' AND created_at BETWEEN ? AND ?
+	`, businessID, from, to).Scan(&refundedRevenue).Error; err != nil {
+		return nil, err
+	}
+	if err := r.db.Raw(`
+		SELECT COALESCE(SUM(refund_amount), 0)
+		FROM sale_returns
+		WHERE business_id = ? AND status = 'completed' AND refund_method = 'cash' AND created_at BETWEEN ? AND ?
+	`, businessID, from, to).Scan(&cashRefunds).Error; err != nil {
+		return nil, err
+	}
+	if err := r.db.Raw(`
+		SELECT COALESCE(SUM(ri.quantity * ri.unit_cost), 0)
+		FROM sale_return_items ri
+		JOIN sale_returns r ON r.id = ri.return_id
+		WHERE r.business_id = ? AND r.status = 'completed' AND r.created_at BETWEEN ? AND ?
+	`, businessID, from, to).Scan(&returnedCost).Error; err != nil {
+		return nil, err
+	}
+
+	summary.Revenue = grossRevenue - refundedRevenue
+	summary.CostOfGoods = costOfGoods - returnedCost
 	summary.GrossProfit = summary.Revenue - summary.CostOfGoods
 	summary.NetProfit = summary.GrossProfit - summary.Expenses
-	summary.CashFlow = summary.Revenue - summary.Expenses - summary.PurchasePayments
+	summary.CashFlow = grossRevenue - summary.Expenses - summary.PurchasePayments - cashRefunds
 	return &summary, nil
 }

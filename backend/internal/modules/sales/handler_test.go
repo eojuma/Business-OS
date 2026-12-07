@@ -42,6 +42,9 @@ type fakeSaleService struct {
 	listErr    error
 	converted  *Sale
 	listFilter ListFilter
+	returnErr  error
+	returns    []Return
+	returnByID *Return
 }
 
 func (f *fakeSaleService) CreateSale(CreateSaleInput) (*Sale, error) { return nil, nil }
@@ -58,6 +61,24 @@ func (f *fakeSaleService) ConvertQuotation(_, _ uuid.UUID, _ ConvertInput) (*Sal
 }
 func (f *fakeSaleService) UpdateQuotationStatus(_, _ uuid.UUID, _ QuotationStatus) (*Sale, error) {
 	return nil, f.statusErr
+}
+
+func (f *fakeSaleService) CreateReturn(_, _ uuid.UUID, _ CreateReturnInput) (*Return, error) {
+	if f.returnErr != nil {
+		return nil, f.returnErr
+	}
+	return &Return{}, nil
+}
+
+func (f *fakeSaleService) ListReturns(_ uuid.UUID, _ *uuid.UUID) ([]Return, error) {
+	return f.returns, f.returnErr
+}
+
+func (f *fakeSaleService) GetReturn(_, _ uuid.UUID) (*Return, error) {
+	if f.returnErr != nil {
+		return nil, f.returnErr
+	}
+	return f.returnByID, nil
 }
 
 func runSaleHandler(t *testing.T, handler gin.HandlerFunc, method, target, body string, id uuid.UUID) *httptest.ResponseRecorder {
@@ -137,5 +158,50 @@ func TestHandlerListPassesFilter(t *testing.T) {
 	}
 	if svc.listFilter.SaleType != SaleTypeQuotation || svc.listFilter.Status != QuotationSent {
 		t.Fatalf("filter = %+v, want quotation/sent", svc.listFilter)
+	}
+}
+
+func TestHandlerCreateReturnMapsErrors(t *testing.T) {
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{ErrNotReturnableSale, http.StatusNotFound},
+		{ErrOverReturn, http.StatusBadRequest},
+		{ErrInvalidRefundMethod, http.StatusBadRequest},
+		{ErrCreditNoteExceedsBalance, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		h := NewHandler(&fakeSaleService{returnErr: tc.err})
+		w := runSaleHandler(t, h.CreateReturn, http.MethodPost, "/",
+			`{"refund_method":"cash","items":[{"sale_line_item_id":"`+uuid.NewString()+`","quantity":1}]}`, uuid.New())
+		if w.Code != tc.want {
+			t.Fatalf("%v: status = %d, want %d", tc.err, w.Code, tc.want)
+		}
+	}
+}
+
+func TestHandlerCreateReturnSuccess(t *testing.T) {
+	h := NewHandler(&fakeSaleService{})
+	w := runSaleHandler(t, h.CreateReturn, http.MethodPost, "/",
+		`{"refund_method":"cash","items":[{"sale_line_item_id":"`+uuid.NewString()+`","quantity":1}]}`, uuid.New())
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", w.Code)
+	}
+}
+
+func TestHandlerGetReturnNotFound(t *testing.T) {
+	h := NewHandler(&fakeSaleService{returnErr: ErrReturnNotFound})
+	w := runSaleHandler(t, h.GetReturn, http.MethodGet, "/", "", uuid.New())
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", w.Code)
+	}
+}
+
+func TestHandlerListReturnsOK(t *testing.T) {
+	h := NewHandler(&fakeSaleService{returns: []Return{{}}})
+	w := runSaleHandler(t, h.ListReturns, http.MethodGet, "/", "", uuid.New())
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
 	}
 }

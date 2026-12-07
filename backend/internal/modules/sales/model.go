@@ -102,6 +102,7 @@ type SaleLineItem struct {
 	ProductID   uuid.UUID `gorm:"type:uuid;index;not null" json:"product_id"`
 	ProductName string    `gorm:"-" json:"product_name,omitempty"`
 	Quantity    int64     `gorm:"not null" json:"quantity"`
+	ReturnedQty int64     `gorm:"not null;default:0" json:"returned_qty"`
 	UnitPrice   int64     `gorm:"not null" json:"unit_price"`
 	UnitCost    int64     `gorm:"not null;default:0" json:"unit_cost"`
 	Subtotal    int64     `gorm:"not null" json:"subtotal"`
@@ -111,3 +112,59 @@ type SaleLineItem struct {
 func (SaleLineItem) TableName() string {
 	return "sale_line_items"
 }
+
+// RemainingReturnable is the quantity still available to return on this line.
+func (i SaleLineItem) RemainingReturnable() int64 {
+	remaining := i.Quantity - i.ReturnedQty
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
+// RefundMethod records how a customer return was settled.
+type RefundMethod string
+
+const (
+	RefundCash       RefundMethod = "cash"
+	RefundCreditNote RefundMethod = "credit_note"
+)
+
+func (m RefundMethod) Valid() bool {
+	return m == RefundCash || m == RefundCreditNote
+}
+
+// Return is a completed customer return against a sale.
+type Return struct {
+	ID           uuid.UUID    `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	BusinessID   uuid.UUID    `gorm:"type:uuid;index;not null" json:"business_id"`
+	SaleID       uuid.UUID    `gorm:"type:uuid;index;not null" json:"sale_id"`
+	Status       string       `gorm:"not null;default:'completed'" json:"status"`
+	RefundMethod RefundMethod `gorm:"not null" json:"refund_method"`
+	RefundAmount int64        `gorm:"not null" json:"refund_amount"`
+	CostAmount   int64        `gorm:"not null;default:0" json:"cost_amount"`
+	Restock      bool         `gorm:"not null;default:true" json:"restock"`
+	Note         string       `json:"note,omitempty"`
+	CreatedAt    time.Time    `json:"created_at"`
+
+	Items []ReturnItem `gorm:"foreignKey:ReturnID" json:"items,omitempty"`
+}
+
+func (Return) TableName() string { return "sale_returns" }
+
+// ReturnItem is one returned line, tied back to the original sale line.
+type ReturnItem struct {
+	ID             uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	ReturnID       uuid.UUID `gorm:"type:uuid;index;not null" json:"return_id"`
+	SaleLineItemID uuid.UUID `gorm:"type:uuid;not null" json:"sale_line_item_id"`
+	ProductID      uuid.UUID `gorm:"type:uuid;index;not null" json:"product_id"`
+	ProductName    string    `gorm:"-" json:"product_name,omitempty"`
+	Quantity       int64     `gorm:"not null" json:"quantity"`
+	UnitPrice      int64     `gorm:"not null" json:"unit_price"`
+	UnitCost       int64     `gorm:"not null;default:0" json:"unit_cost"`
+	Subtotal       int64     `gorm:"not null" json:"subtotal"`
+	NetAmount      int64     `gorm:"not null" json:"net_amount"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+func (ReturnItem) TableName() string { return "sale_return_items" }

@@ -1,6 +1,7 @@
 package sales
 
 import (
+	"math"
 	"strings"
 	"time"
 
@@ -20,10 +21,14 @@ type Repository interface {
 	List(businessID uuid.UUID, filter ListFilter) ([]Sale, error)
 	ConvertQuotation(quotationID, businessID uuid.UUID, target SaleType, dueDate *time.Time, inventory InventoryMover, customers CustomerCharger) (*Sale, error)
 	UpdateQuotationStatus(id, businessID uuid.UUID, status QuotationStatus) (*Sale, error)
+	CreateReturn(ret *Return, items []ReturnLineInput, inventory InventoryMover, customers CustomerCharger) error
+	ListReturns(businessID uuid.UUID, saleID *uuid.UUID) ([]Return, error)
+	GetReturn(id, businessID uuid.UUID) (*Return, error)
 }
 
 type CustomerCharger interface {
 	ChargeCreditTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64) error
+	CreditAccountTx(tx *gorm.DB, businessID, customerID uuid.UUID, amount int64) error
 }
 
 type repository struct {
@@ -408,4 +413,197 @@ func isUniqueViolation(err error) bool {
 	}
 	message := err.Error()
 	return strings.Contains(message, "23505") || strings.Contains(message, "ux_sales_source_quotation")
+}
+
+// CreateReturn records a customer return against a sale in a single
+// transaction: it validates returnable quantities under a row lock, computes
+// the prorated refund and cost, optionally restocks, applies a credit note, and
+// bumps the returned counters so the same units cannot be returned twice.
+func (r *repository) CreateReturn(ret *Return, inputs []ReturnLineInput, inventory InventoryMover, customers CustomerCharger) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var sale Sale
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND business_id = ?", ret.SaleID, ret.BusinessID).
+			First(&sale).Error; err != nil {
+			return ErrNotReturnableSale
+		}
+		if sale.SaleType == SaleTypeQuotation {
+			return ErrNotReturnableSale
+		}
+		if ret.RefundMethod == RefundCreditNote && sale.CustomerID == nil {
+			return ErrCreditNoteExceedsBalance
+		}
+
+		var lines []SaleLineItem
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("sale_id = ?", sale.ID).
+			Find(&lines).Error; err != nil {
+			return err
+		}
+		byID := make(map[uuid.UUID]*SaleLineItem, len(lines))
+		for i := range lines {
+			byID[lines[i].ID] = &lines[i]
+		}
+
+		saleSubtotal := sale.TotalAmount + sale.Discount
+		var refundAmount, costAmount int64
+		items := make([]ReturnItem, 0, len(inputs))
+		changed := make(map[uuid.UUID]bool)
+
+		for _, input := range inputs {
+			line, ok := byID[input.SaleLineItemID]
+			if !ok {
+				return ErrInvalidReturnItem
+			}
+			if input.Quantity <= 0 || input.Quantity > line.RemainingReturnable() {
+				return ErrOverReturn
+			}
+
+			gross := line.UnitPrice * input.Quantity
+			net := proratedRefundAmount(sale.Discount, saleSubtotal, gross)
+
+			refundAmount += net
+			costAmount += line.UnitCost * input.Quantity
+			line.ReturnedQty += input.Quantity
+			changed[line.ID] = true
+
+			items = append(items, ReturnItem{
+				SaleLineItemID: line.ID,
+				ProductID:      line.ProductID,
+				Quantity:       input.Quantity,
+				UnitPrice:      line.UnitPrice,
+				UnitCost:       line.UnitCost,
+				Subtotal:       gross,
+				NetAmount:      net,
+			})
+		}
+
+		if len(items) == 0 {
+			return ErrInvalidReturnItem
+		}
+
+		ret.Status = "completed"
+		ret.RefundAmount = refundAmount
+		ret.CostAmount = costAmount
+		if err := tx.Create(ret).Error; err != nil {
+			return err
+		}
+		for i := range items {
+			items[i].ReturnID = ret.ID
+		}
+		if err := tx.Create(&items).Error; err != nil {
+			return err
+		}
+		ret.Items = items
+
+		if ret.Restock {
+			for _, item := range items {
+				if err := inventory.RecordMovementTx(tx, ret.BusinessID, item.ProductID, "return", item.Quantity, "return "+ret.ID.String()); err != nil {
+					return err
+				}
+			}
+		}
+
+		if ret.RefundMethod == RefundCreditNote {
+			if err := customers.CreditAccountTx(tx, ret.BusinessID, *sale.CustomerID, refundAmount); err != nil {
+				return err
+			}
+		}
+
+		for _, line := range lines {
+			if !changed[line.ID] {
+				continue
+			}
+			if err := tx.Model(&SaleLineItem{}).Where("id = ?", line.ID).
+				Update("returned_qty", line.ReturnedQty).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (r *repository) ListReturns(businessID uuid.UUID, saleID *uuid.UUID) ([]Return, error) {
+	query := r.db.Preload("Items").Where("business_id = ?", businessID)
+	if saleID != nil {
+		query = query.Where("sale_id = ?", *saleID)
+	}
+	var returns []Return
+	if err := query.Order("created_at desc").Find(&returns).Error; err != nil {
+		return nil, err
+	}
+	if err := r.fillReturnProductNames(returns, businessID); err != nil {
+		return nil, err
+	}
+	return returns, nil
+}
+
+func (r *repository) GetReturn(id, businessID uuid.UUID) (*Return, error) {
+	var ret Return
+	if err := r.db.Preload("Items").
+		Where("id = ? AND business_id = ?", id, businessID).
+		First(&ret).Error; err != nil {
+		return nil, ErrReturnNotFound
+	}
+	refs := []Return{ret}
+	if err := r.fillReturnProductNames(refs, businessID); err != nil {
+		return nil, err
+	}
+	ret.Items = refs[0].Items
+	return &ret, nil
+}
+
+// proratedRefundAmount returns the refund for a gross line value after
+// applying the sale's discount proportionally. Rounding is per line; summing
+// all full returns stays within a cent of the sale total.
+func proratedRefundAmount(saleDiscount, saleSubtotal, gross int64) int64 {
+	if saleSubtotal <= 0 || saleDiscount <= 0 || gross <= 0 {
+		return gross
+	}
+	discount := int64(math.Round(float64(saleDiscount) * float64(gross) / float64(saleSubtotal)))
+	net := gross - discount
+	if net < 0 {
+		return 0
+	}
+	return net
+}
+
+// fillReturnProductNames mirrors fillProductNames for return items.
+func (r *repository) fillReturnProductNames(returns []Return, businessID uuid.UUID) error {
+	ids := make([]uuid.UUID, 0)
+	seen := make(map[uuid.UUID]struct{})
+	for _, ret := range returns {
+		for _, item := range ret.Items {
+			if _, ok := seen[item.ProductID]; ok {
+				continue
+			}
+			seen[item.ProductID] = struct{}{}
+			ids = append(ids, item.ProductID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	var products []struct {
+		ID   uuid.UUID
+		Name string
+	}
+	if err := r.db.Table("products").Select("id, name").
+		Where("business_id = ? AND id IN ?", businessID, ids).
+		Scan(&products).Error; err != nil {
+		return err
+	}
+	names := make(map[uuid.UUID]string, len(products))
+	for _, p := range products {
+		names[p.ID] = p.Name
+	}
+	for ri := range returns {
+		items := returns[ri].Items
+		for i := range items {
+			items[i].ProductName = names[items[i].ProductID]
+		}
+		returns[ri].Items = items //nolint:gosec // ri is a range index over returns, so it is in bounds
+	}
+	return nil
 }

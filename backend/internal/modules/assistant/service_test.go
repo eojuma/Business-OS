@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const hammerName = "Hammer"
+
 type fakeAI struct {
 	reply string
 	err   error
@@ -240,7 +242,7 @@ func TestAnswerCategoryCount(t *testing.T) {
 		`{"intent":"category_count"}`,
 		[]ProductInfo{
 			{Name: "Cement 50kg", Category: "Building"},
-			{Name: "Hammer", Category: "Tools"},
+			{Name: hammerName, Category: "Tools"},
 			{Name: "Nails", Category: "Building"},
 		},
 		&fakeSales{},
@@ -289,7 +291,7 @@ func TestAnswerProductStockWithPhrase(t *testing.T) {
 func TestAnswerTotalStock(t *testing.T) {
 	svc := buildService(
 		`{"intent":"total_stock"}`,
-		[]ProductInfo{{Name: "Cement 50kg"}, {Name: "Hammer"}},
+		[]ProductInfo{{Name: "Cement 50kg"}, {Name: hammerName}},
 		nil,
 		&fakeInventory{total: 42},
 		nil, nil, nil, nil,
@@ -339,7 +341,7 @@ func TestFollowUpResolvesSingleProduct(t *testing.T) {
 func TestAnswerProductList(t *testing.T) {
 	svc := newTestService(
 		`{"intent":"product_list"}`,
-		[]ProductInfo{{Name: "Cement 50kg"}, {Name: "Hammer"}},
+		[]ProductInfo{{Name: "Cement 50kg"}, {Name: hammerName}},
 		nil,
 	)
 
@@ -347,7 +349,7 @@ func TestAnswerProductList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(preview.Message, "Cement 50kg") || !strings.Contains(preview.Message, "Hammer") {
+	if !strings.Contains(preview.Message, "Cement 50kg") || !strings.Contains(preview.Message, hammerName) {
 		t.Fatalf("got %q, want both product names", preview.Message)
 	}
 }
@@ -356,7 +358,7 @@ func TestAnswerLowStockItems(t *testing.T) {
 	hammerID := uuid.New()
 	svc := buildService(
 		`{"intent":"low_stock_items"}`,
-		[]ProductInfo{{ID: hammerID, Name: "Hammer"}},
+		[]ProductInfo{{ID: hammerID, Name: hammerName}},
 		nil,
 		&fakeInventory{low: []StockLevelInfo{{ProductID: hammerID, Quantity: 1, Threshold: 3}}},
 		nil, nil, nil, nil,
@@ -366,7 +368,7 @@ func TestAnswerLowStockItems(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !strings.Contains(preview.Message, "Hammer") || !strings.Contains(preview.Message, "1 left") {
+	if !strings.Contains(preview.Message, hammerName) || !strings.Contains(preview.Message, "1 left") {
 		t.Fatalf("got %q, want Hammer flagged as low", preview.Message)
 	}
 }
@@ -598,7 +600,7 @@ func TestProductFollowUpFromHistory(t *testing.T) {
 		`{"intent":"product_price"}`,
 		[]ProductInfo{
 			{ID: uuid.New(), Name: "Cement 50kg", Unit: "bag", Price: 45050},
-			{ID: uuid.New(), Name: "Hammer", Unit: "piece", Price: 5000},
+			{ID: uuid.New(), Name: hammerName, Unit: "piece", Price: 5000},
 		},
 		nil, nil, nil, nil, nil, nil,
 	)

@@ -78,9 +78,10 @@ func (r *repository) SlowMoving(id uuid.UUID, cutoff time.Time) ([]SlowMovingPro
 func (r *repository) SalesSeries(id uuid.UUID, from, to time.Time, granularity string) ([]SeriesPoint, error) {
 	var out []SeriesPoint
 	dateFormat := "%Y-%m-%d"
-	if granularity == "week" {
+	switch granularity {
+	case "week":
 		dateFormat = "%Y-%W"
-	} else if granularity == "month" {
+	case "month":
 		dateFormat = "%Y-%m"
 	}
 	err := r.db.Table("sales s").
@@ -138,12 +139,12 @@ func (r *repository) ComparePeriods(id uuid.UUID, from1, to1, from2, to2 time.Ti
 	return &Comparison{Period1: *p1, Period2: *p2, Change: change}, nil
 }
 
-func pctChange(old, new int64) float64 {
+func pctChange(old, next int64) float64 {
 	if old == 0 {
-		if new == 0 {
+		if next == 0 {
 			return 0
 		}
 		return 100
 	}
-	return float64(new-old) / float64(old) * 100
+	return float64(next-old) / float64(old) * 100
 }

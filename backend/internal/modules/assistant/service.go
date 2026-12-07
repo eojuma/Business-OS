@@ -327,6 +327,8 @@ func (s *service) previewSale(businessID uuid.UUID, parsed *parsedMessage) (*Pre
 
 // answerQuestion answers from data the code computes. The LLM only chooses the
 // intent; it never supplies the numbers and never writes anything.
+//
+//nolint:gocyclo // single intent-dispatch switch; each case delegates to a focused handler
 func (s *service) answerQuestion(businessID uuid.UUID, intent, productName, dateFromStr, dateToStr string, history []Message) (*Preview, error) {
 	from, to, err := parseDateRange(dateFromStr, dateToStr)
 	if err != nil {
@@ -966,14 +968,14 @@ func (s *service) answerSalesComparison(businessID uuid.UUID, from, to time.Time
 	)), nil
 }
 
-func pctChange(old, new int64) float64 {
+func pctChange(old, next int64) float64 {
 	if old == 0 {
-		if new == 0 {
+		if next == 0 {
 			return 0
 		}
 		return 100
 	}
-	return float64(new-old) / float64(old) * 100
+	return float64(next-old) / float64(old) * 100
 }
 
 func (s *service) answerFinancialHealth(businessID uuid.UUID, from, to time.Time) (*Preview, error) {

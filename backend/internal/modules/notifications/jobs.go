@@ -213,6 +213,31 @@ func (g *Generator) NotifyProductLowStock(businessID, productID uuid.UUID) error
 	})
 }
 
+// NotifyReorderDraft records that an automated draft purchase order was
+// created, referencing the PO so it is reachable for review.
+func (g *Generator) NotifyReorderDraft(businessID, purchaseID uuid.UUID, poNumber string, itemCount int, totalAmount int64) error {
+	var recipient string
+	if err := g.db.Raw(`
+		SELECT COALESCE((SELECT u.email FROM users u
+		                 WHERE u.business_id = ? AND u.role IN ('owner', 'admin')
+		                 ORDER BY u.created_at ASC LIMIT 1), '')
+	`, businessID).Scan(&recipient).Error; err != nil {
+		return err
+	}
+
+	entityID := purchaseID
+	return g.repo.Create(&Notification{
+		BusinessID: businessID,
+		Type:       TypeReorderDraft,
+		Severity:   SeverityWarning,
+		Recipient:  recipient,
+		Title:      "Reorder draft: " + poNumber,
+		Message:    fmt.Sprintf("Draft purchase order %s was created for %d low-stock item(s), total %s.", poNumber, itemCount, formatCents(totalAmount)),
+		EntityID:   &entityID,
+		EntityName: poNumber,
+	})
+}
+
 // Run executes every generation pass once and logs a summary.
 func (g *Generator) Run() {
 	if n, err := g.GenerateLowStock(); err != nil {

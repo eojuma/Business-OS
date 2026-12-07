@@ -79,7 +79,7 @@ func (r *testRepository) UpdateCostPriceTx(tx *gorm.DB, businessID, productID uu
 
 func TestCreateProduct(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	businessID := uuid.New()
 	input := CreateInput{
@@ -118,7 +118,7 @@ func TestCreateProduct(t *testing.T) {
 
 func TestCreateProductRejectsNegativePrice(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	_, err := svc.Create(CreateInput{
 		BusinessID: uuid.New(),
@@ -133,7 +133,7 @@ func TestCreateProductRejectsNegativePrice(t *testing.T) {
 
 func TestGetProduct(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	businessID := uuid.New()
 	product := &Product{
@@ -162,7 +162,7 @@ func TestGetProduct(t *testing.T) {
 
 func TestGetProductNotFound(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	_, err := svc.Get(uuid.New(), uuid.New())
 	if err != ErrProductNotFound {
@@ -172,7 +172,7 @@ func TestGetProductNotFound(t *testing.T) {
 
 func TestGetProductWrongBusiness(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	businessID := uuid.New()
 	product := &Product{ID: uuid.New(), BusinessID: businessID, Name: "Test"}
@@ -186,7 +186,7 @@ func TestGetProductWrongBusiness(t *testing.T) {
 
 func TestListProducts(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	businessID := uuid.New()
 	repo.products[uuid.New()] = &Product{BusinessID: businessID, Name: "A"}
@@ -204,7 +204,7 @@ func TestListProducts(t *testing.T) {
 
 func TestUpdateProduct(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	businessID := uuid.New()
 	product := &Product{ID: uuid.New(), BusinessID: businessID, Name: "Old", Price: 10000}
@@ -229,7 +229,7 @@ func TestUpdateProduct(t *testing.T) {
 
 func TestUpdateProductNotFound(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	_, err := svc.Update(uuid.New(), uuid.New(), UpdateInput{})
 	if err != ErrProductNotFound {
@@ -239,7 +239,7 @@ func TestUpdateProductNotFound(t *testing.T) {
 
 func TestUpdateProductRejectsNegativePrice(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	businessID := uuid.New()
 	product := &Product{ID: uuid.New(), BusinessID: businessID}
@@ -254,7 +254,7 @@ func TestUpdateProductRejectsNegativePrice(t *testing.T) {
 
 func TestDeleteProduct(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	businessID := uuid.New()
 	product := &Product{ID: uuid.New(), BusinessID: businessID}
@@ -271,10 +271,113 @@ func TestDeleteProduct(t *testing.T) {
 
 func TestDeleteProductNotFound(t *testing.T) {
 	repo := newTestRepository()
-	svc := NewService(repo)
+	svc := NewService(repo, nil)
 
 	err := svc.Delete(uuid.New(), uuid.New())
 	if err != gorm.ErrRecordNotFound {
 		t.Fatalf("expected ErrRecordNotFound, got %v", err)
+	}
+}
+
+type fakeSupplierValidator struct {
+	ok     bool
+	err    error
+	called *uuid.UUID
+}
+
+func (f *fakeSupplierValidator) SupplierExists(businessID, supplierID uuid.UUID) (bool, error) {
+	if f.called != nil {
+		*f.called = supplierID
+	}
+	return f.ok, f.err
+}
+
+func TestCreateProductWithReorderSetup(t *testing.T) {
+	repo := newTestRepository()
+	validator := &fakeSupplierValidator{ok: true, called: new(uuid.UUID)}
+	svc := NewService(repo, validator)
+
+	supplierID := uuid.New()
+	reorderPoint := int64(5)
+	reorderQuantity := int64(10)
+
+	p, err := svc.Create(CreateInput{
+		BusinessID:      uuid.New(),
+		Name:            "Cement",
+		Unit:            "bag",
+		Price:           1000,
+		SupplierID:      &supplierID,
+		ReorderPoint:    &reorderPoint,
+		ReorderQuantity: &reorderQuantity,
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+	if p.SupplierID == nil || *p.SupplierID != supplierID {
+		t.Fatalf("supplier_id = %v, want %s", p.SupplierID, supplierID)
+	}
+	if p.ReorderPoint == nil || *p.ReorderPoint != reorderPoint {
+		t.Fatalf("reorder_point = %v, want %d", p.ReorderPoint, reorderPoint)
+	}
+	if p.ReorderQuantity == nil || *p.ReorderQuantity != reorderQuantity {
+		t.Fatalf("reorder_quantity = %v, want %d", p.ReorderQuantity, reorderQuantity)
+	}
+	if validator.called == nil || *validator.called != supplierID {
+		t.Fatalf("expected supplier validation for %s", supplierID)
+	}
+}
+
+func TestCreateProductRejectsNegativeReorder(t *testing.T) {
+	svc := NewService(newTestRepository(), &fakeSupplierValidator{ok: true})
+	negative := int64(-1)
+	if _, err := svc.Create(CreateInput{
+		BusinessID:   uuid.New(),
+		Name:         "Cement",
+		Unit:         "bag",
+		Price:        1000,
+		ReorderPoint: &negative,
+	}); err != ErrInvalidReorderSetup {
+		t.Fatalf("err = %v, want ErrInvalidReorderSetup", err)
+	}
+}
+
+func TestCreateProductRejectsUnknownSupplier(t *testing.T) {
+	svc := NewService(newTestRepository(), &fakeSupplierValidator{ok: false})
+	supplierID := uuid.New()
+	if _, err := svc.Create(CreateInput{
+		BusinessID: uuid.New(),
+		Name:       "Cement",
+		Unit:       "bag",
+		Price:      1000,
+		SupplierID: &supplierID,
+	}); err != ErrSupplierNotFound {
+		t.Fatalf("err = %v, want ErrSupplierNotFound", err)
+	}
+}
+
+func TestUpdateProductReorderSettings(t *testing.T) {
+	repo := newTestRepository()
+	businessID := uuid.New()
+	svc := NewService(repo, &fakeSupplierValidator{ok: true})
+
+	created, err := svc.Create(CreateInput{BusinessID: businessID, Name: "Cement", Unit: "bag", Price: 1000})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	supplierID := uuid.New()
+	reorderPoint := int64(7)
+	updated, err := svc.Update(created.ID, businessID, UpdateInput{
+		SupplierID:   &supplierID,
+		ReorderPoint: &reorderPoint,
+	})
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if updated.SupplierID == nil || *updated.SupplierID != supplierID {
+		t.Fatalf("supplier_id = %v, want %s", updated.SupplierID, supplierID)
+	}
+	if updated.ReorderPoint == nil || *updated.ReorderPoint != reorderPoint {
+		t.Fatalf("reorder_point = %v, want %d", updated.ReorderPoint, reorderPoint)
 	}
 }

@@ -1,6 +1,7 @@
 package purchases
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,18 +11,22 @@ type Purchase struct {
 	ID         uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	BusinessID uuid.UUID `gorm:"type:uuid;index;not null" json:"business_id"`
 	// PONumber is assigned by the repository on create, e.g. PO-2026-0042.
-	PONumber    string             `gorm:"not null" json:"po_number"`
-	SupplierID  uuid.UUID          `gorm:"type:uuid;index;not null" json:"supplier_id"`
-	Status      string             `gorm:"not null;default:'draft'" json:"status"`
-	TotalAmount int64              `gorm:"not null" json:"total_amount"`
-	AmountPaid  int64              `gorm:"not null;default:0" json:"amount_paid"`
-	Note        string             `json:"note,omitempty"`
-	ReceivedAt  *time.Time         `json:"received_at,omitempty"`
-	DueDate     *time.Time         `json:"due_date,omitempty"`
-	ExpectedAt  *time.Time         `json:"expected_at,omitempty"`
-	CreatedAt   time.Time          `json:"created_at"`
-	UpdatedAt   time.Time          `json:"updated_at"`
-	Items       []PurchaseLineItem `gorm:"foreignKey:PurchaseID" json:"items,omitempty"`
+	PONumber    string     `gorm:"not null" json:"po_number"`
+	SupplierID  uuid.UUID  `gorm:"type:uuid;index;not null" json:"supplier_id"`
+	Status      string     `gorm:"not null;default:'draft'" json:"status"`
+	Source      string     `gorm:"not null;default:'manual'" json:"source"`
+	TotalAmount int64      `gorm:"not null" json:"total_amount"`
+	AmountPaid  int64      `gorm:"not null;default:0" json:"amount_paid"`
+	Note        string     `json:"note,omitempty"`
+	ReceivedAt  *time.Time `json:"received_at,omitempty"`
+	DueDate     *time.Time `json:"due_date,omitempty"`
+	ExpectedAt  *time.Time `json:"expected_at,omitempty"`
+	// ReorderSnapshot captures the stock state that triggered an automated
+	// reorder draft (source='reorder'); nil for manual purchases.
+	ReorderSnapshot json.RawMessage    `gorm:"type:jsonb" json:"reorder_snapshot,omitempty"`
+	CreatedAt       time.Time          `json:"created_at"`
+	UpdatedAt       time.Time          `json:"updated_at"`
+	Items           []PurchaseLineItem `gorm:"foreignKey:PurchaseID" json:"items,omitempty"`
 }
 
 func (Purchase) TableName() string { return "purchases" }

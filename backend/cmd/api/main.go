@@ -12,6 +12,7 @@ import (
 
 	"github.com/businessos/backend/internal/config"
 	"github.com/businessos/backend/internal/modules/notifications"
+	"github.com/businessos/backend/internal/modules/purchases"
 	"github.com/businessos/backend/internal/router"
 	"github.com/businessos/backend/internal/shared/database"
 	"github.com/businessos/backend/internal/shared/migrations"
@@ -52,6 +53,12 @@ func main() {
 	// Background alerts: low stock and credit limits. Runs once at startup
 	// and then every 15 minutes.
 	notifications.StartScheduler(db, 15*time.Minute)
+
+	// Automated reorder: drafts purchase orders for items at/below their
+	// reorder point, grouped by preferred supplier, and alerts via the
+	// notifications generator above.
+	notifGenerator := notifications.NewGenerator(db)
+	purchases.StartReorderScheduler(db, notifGenerator, 15*time.Minute)
 
 	engine, waitAuthBackground := router.New(db, cfg)
 

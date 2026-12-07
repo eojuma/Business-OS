@@ -11,6 +11,7 @@ import (
 	"github.com/businessos/backend/internal/modules/customers"
 	"github.com/businessos/backend/internal/shared/database"
 	"github.com/businessos/backend/internal/shared/migrations"
+	"github.com/google/uuid"
 )
 
 var _ = config.Load
@@ -315,5 +316,29 @@ func TestGeneratorGenerateLowStockWithSupplier(t *testing.T) {
 	db.Where("business_id = ? AND type = ?", businessID, TypeLowStock).Find(&notifs)
 	if len(notifs) != 1 {
 		t.Fatalf("expected 1 notification, got %d", len(notifs))
+	}
+}
+
+func TestGeneratorNotifyReorderDraft(t *testing.T) {
+	db, businessID := setupTestDB(t)
+	gen := NewGenerator(db)
+
+	purchaseID := uuid.New()
+	if err := gen.NotifyReorderDraft(businessID, purchaseID, "PO-2026-0007", 2, 12345); err != nil {
+		t.Fatalf("NotifyReorderDraft failed: %v", err)
+	}
+
+	var n Notification
+	if err := db.Where("business_id = ? AND type = ?", businessID, TypeReorderDraft).First(&n).Error; err != nil {
+		t.Fatalf("load reorder notification: %v", err)
+	}
+	if n.EntityID == nil || *n.EntityID != purchaseID {
+		t.Fatalf("entity_id = %v, want %s", n.EntityID, purchaseID)
+	}
+	if n.EntityName != "PO-2026-0007" {
+		t.Fatalf("entity_name = %q, want the PO number", n.EntityName)
+	}
+	if n.Severity != SeverityWarning {
+		t.Fatalf("severity = %q, want warning", n.Severity)
 	}
 }

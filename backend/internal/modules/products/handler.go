@@ -19,11 +19,25 @@ func NewHandler(service Service) *Handler {
 }
 
 type createRequest struct {
-	Name     string `json:"name" binding:"required"`
-	Category string `json:"category"`
-	Unit     string `json:"unit" binding:"required"`
-	Price    int64  `json:"price" binding:"required"` // cents
-	SKU      string `json:"sku"`
+	Name            string  `json:"name" binding:"required"`
+	Category        string  `json:"category"`
+	Unit            string  `json:"unit" binding:"required"`
+	Price           int64   `json:"price" binding:"required"` // cents
+	SKU             string  `json:"sku"`
+	SupplierID      *string `json:"supplier_id"`
+	ReorderPoint    *int64  `json:"reorder_point"`
+	ReorderQuantity *int64  `json:"reorder_quantity"`
+}
+
+func parseSupplierID(raw *string) (*uuid.UUID, error) {
+	if raw == nil || *raw == "" {
+		return nil, nil
+	}
+	parsed, err := uuid.Parse(*raw)
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
 }
 
 func (h *Handler) Create(c *gin.Context) {
@@ -39,16 +53,25 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
+	supplierID, err := parseSupplierID(req.SupplierID)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid supplier_id")
+		return
+	}
+
 	p, err := h.service.Create(CreateInput{
-		BusinessID: businessID,
-		Name:       req.Name,
-		Category:   req.Category,
-		Unit:       req.Unit,
-		Price:      req.Price,
-		SKU:        req.SKU,
+		BusinessID:      businessID,
+		Name:            req.Name,
+		Category:        req.Category,
+		Unit:            req.Unit,
+		Price:           req.Price,
+		SKU:             req.SKU,
+		SupplierID:      supplierID,
+		ReorderPoint:    req.ReorderPoint,
+		ReorderQuantity: req.ReorderQuantity,
 	})
 	if err != nil {
-		if errors.Is(err, ErrInvalidPrice) {
+		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) {
 			response.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -102,11 +125,14 @@ func (h *Handler) Get(c *gin.Context) {
 }
 
 type updateRequest struct {
-	Name     *string `json:"name"`
-	Category *string `json:"category"`
-	Unit     *string `json:"unit"`
-	Price    *int64  `json:"price"`
-	SKU      *string `json:"sku"`
+	Name            *string `json:"name"`
+	Category        *string `json:"category"`
+	Unit            *string `json:"unit"`
+	Price           *int64  `json:"price"`
+	SKU             *string `json:"sku"`
+	SupplierID      *string `json:"supplier_id"`
+	ReorderPoint    *int64  `json:"reorder_point"`
+	ReorderQuantity *int64  `json:"reorder_quantity"`
 }
 
 func (h *Handler) Update(c *gin.Context) {
@@ -128,19 +154,28 @@ func (h *Handler) Update(c *gin.Context) {
 		return
 	}
 
+	supplierID, err := parseSupplierID(req.SupplierID)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid supplier_id")
+		return
+	}
+
 	p, err := h.service.Update(id, businessID, UpdateInput{
-		Name:     req.Name,
-		Category: req.Category,
-		Unit:     req.Unit,
-		Price:    req.Price,
-		SKU:      req.SKU,
+		Name:            req.Name,
+		Category:        req.Category,
+		Unit:            req.Unit,
+		Price:           req.Price,
+		SKU:             req.SKU,
+		SupplierID:      supplierID,
+		ReorderPoint:    req.ReorderPoint,
+		ReorderQuantity: req.ReorderQuantity,
 	})
 	if err != nil {
 		if errors.Is(err, ErrProductNotFound) {
 			response.Error(c, http.StatusNotFound, err.Error())
 			return
 		}
-		if errors.Is(err, ErrInvalidPrice) {
+		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) {
 			response.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}

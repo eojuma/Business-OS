@@ -9,6 +9,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const testProductName = "Cement"
+
 type fakeSaleRepository struct {
 	created         *Sale
 	items           []SaleLineItem
@@ -82,7 +84,7 @@ func TestCreateSaleSnapshotsExclusiveTax(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeSaleRepository{}
 	service := NewService(repo, nil, fakeProductLookup{prices: map[uuid.UUID]products.Pricing{
-		productID: {Name: "Cement", Price: 1000, CostPrice: 600, TaxName: "VAT 16%", TaxRateBps: 1600},
+		productID: {Name: testProductName, Price: 1000, CostPrice: 600, TaxName: "VAT 16%", TaxRateBps: 1600},
 	}}, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
@@ -105,7 +107,7 @@ func TestCreateSaleSnapshotsInclusiveTax(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeSaleRepository{}
 	service := NewService(repo, nil, fakeProductLookup{prices: map[uuid.UUID]products.Pricing{
-		productID: {Name: "Cement", Price: 1160, CostPrice: 600, TaxName: "VAT 16%", TaxRateBps: 1600, PriceIncludesTax: true},
+		productID: {Name: testProductName, Price: 1160, CostPrice: 600, TaxName: "VAT 16%", TaxRateBps: 1600, PriceIncludesTax: true},
 	}}, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
@@ -129,7 +131,7 @@ func TestCreateSaleIncludesProductNameAndQuantity(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeSaleRepository{}
 	service := NewService(repo, nil, fakeProductLookup{
-		names: map[uuid.UUID]string{productID: "Cement"},
+		names: map[uuid.UUID]string{productID: testProductName},
 	}, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
@@ -143,7 +145,7 @@ func TestCreateSaleIncludesProductNameAndQuantity(t *testing.T) {
 		t.Fatalf("line items = %d, want 1", len(sale.LineItems))
 	}
 	item := sale.LineItems[0]
-	if item.ProductName != "Cement" {
+	if item.ProductName != testProductName {
 		t.Fatalf("product_name = %q, want Cement", item.ProductName)
 	}
 	if item.Quantity != 3 {
@@ -154,7 +156,7 @@ func TestCreateSaleIncludesProductNameAndQuantity(t *testing.T) {
 func TestCreateSaleQuotationDefaultsLifecycle(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeSaleRepository{}
-	service := NewService(repo, nil, fakeProductLookup{names: map[uuid.UUID]string{productID: "Cement"}}, nil, nil, nil)
+	service := NewService(repo, nil, fakeProductLookup{names: map[uuid.UUID]string{productID: testProductName}}, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
 		BusinessID: uuid.New(),

@@ -24,6 +24,7 @@ type Service interface {
 	ListExpenses(uuid.UUID, time.Time, time.Time) ([]Expense, error)
 	DeleteExpense(uuid.UUID, uuid.UUID) error
 	Summary(uuid.UUID, time.Time, time.Time, *uuid.UUID) (*Summary, error)
+	CashFlowForecast(uuid.UUID, *uuid.UUID, int64, time.Time) (*CashFlowForecast, error)
 }
 type service struct{ repo Repository }
 
@@ -59,4 +60,15 @@ func (s *service) Summary(id uuid.UUID, from, to time.Time, locationID *uuid.UUI
 		return nil, err
 	}
 	return s.repo.Summary(id, from, to, locationID)
+}
+
+func (s *service) CashFlowForecast(id uuid.UUID, locationID *uuid.UUID, openingCash int64, now time.Time) (*CashFlowForecast, error) {
+	if openingCash < 0 {
+		return nil, ErrInvalidOpeningCash
+	}
+	sources, err := s.repo.ForecastSources(id, locationID, now, ForecastHorizonDays)
+	if err != nil {
+		return nil, err
+	}
+	return BuildCashFlowForecast(*sources, openingCash, now, ForecastHorizonDays)
 }

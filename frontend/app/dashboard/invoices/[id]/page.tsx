@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, CheckCircle2, Clock, Smartphone } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Clock, Download, Smartphone } from "lucide-react";
 import { api } from "@/lib/api";
 import { PageHeader, formatMoney } from "@/components/app-shell";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -16,6 +16,7 @@ import {
   shouldKeepPollingInvoicePayment,
   type Invoice,
 } from "@/lib/invoices";
+import { downloadInvoicePdf } from "@/lib/pdf/service";
 import { formatTaxRate } from "@/lib/tax";
 
 /** Extracts the API error message with a safe fallback. */
@@ -37,6 +38,8 @@ export default function InvoiceDetailPage() {
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [paymentError, setPaymentError] = useState("");
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfError, setPdfError] = useState("");
   const [payMode, setPayMode] = useState<"manual" | "mpesa">("manual");
   const [stkPhone, setStkPhone] = useState("");
   const [stkSuccess, setStkSuccess] = useState("");
@@ -235,11 +238,32 @@ export default function InvoiceDetailPage() {
         title={invoice.invoice_number}
         description={`Issued ${invoiceDate(invoice.issue_date)} to ${invoiceCustomerName(invoice)}.`}
         action={
-          <span className={`rounded-full px-3 py-1 text-xs font-bold ${invoiceStatusClass(invoice.status, invoice.is_overdue)}`}>
-            {invoice.is_overdue ? "Overdue" : invoiceStatusLabel(invoice.status)}
-          </span>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              className="btn-secondary py-1.5"
+              disabled={pdfBusy}
+              onClick={async () => {
+                setPdfBusy(true);
+                setPdfError("");
+                try {
+                  await downloadInvoicePdf(invoice);
+                } catch (e) {
+                  setPdfError(errorMessage(e, "Could not generate the invoice PDF"));
+                } finally {
+                  setPdfBusy(false);
+                }
+              }}
+            >
+              <Download size={15} /> {pdfBusy ? "Generating…" : "Download PDF"}
+            </button>
+            <span className={`rounded-full px-3 py-1 text-xs font-bold ${invoiceStatusClass(invoice.status, invoice.is_overdue)}`}>
+              {invoice.is_overdue ? "Overdue" : invoiceStatusLabel(invoice.status)}
+            </span>
+          </div>
         }
       />
+      {pdfError && <p className="mb-4 rounded-lg bg-danger-soft p-3 text-sm text-danger">{pdfError}</p>}
 
       {invoice.is_overdue && (
         <p className="mb-5 flex items-center gap-2 rounded-lg bg-danger-soft p-3 text-sm text-danger">

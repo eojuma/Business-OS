@@ -57,6 +57,7 @@ type WalkInCustomerInput struct {
 type CreateSaleInput struct {
 	BusinessID     uuid.UUID
 	CustomerID     *uuid.UUID
+	LocationID     *uuid.UUID
 	WalkIn         *WalkInCustomerInput
 	SaleType       SaleType
 	Discount       int64
@@ -92,8 +93,9 @@ type CreateReturnInput struct {
 // ListFilter narrows the sale list. Status matches the effective status, so
 // "expired" selects draft/sent quotations past their validity date.
 type ListFilter struct {
-	SaleType SaleType
-	Status   QuotationStatus
+	SaleType   SaleType
+	Status     QuotationStatus
+	LocationID *uuid.UUID
 }
 
 type Service interface {
@@ -110,7 +112,7 @@ type Service interface {
 // LowStockNotifier is the narrow hook sales needs from the notifications
 // module. Satisfied by the notifications generator, wired in routes.go.
 type LowStockNotifier interface {
-	NotifyProductLowStock(businessID, productID uuid.UUID) error
+	NotifyProductLowStock(businessID, locationID, productID uuid.UUID) error
 }
 
 // CustomerResolver is the narrow hook sales needs from the customers module
@@ -250,7 +252,7 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 	// quotation moves no stock, so it is skipped. Best effort only.
 	if s.notifier != nil && saleType != SaleTypeQuotation {
 		for _, item := range input.Items {
-			if nerr := s.notifier.NotifyProductLowStock(input.BusinessID, item.ProductID); nerr != nil {
+			if nerr := s.notifier.NotifyProductLowStock(input.BusinessID, sale.LocationID, item.ProductID); nerr != nil {
 				log.Printf("sales: low-stock notification failed: %v", nerr)
 			}
 		}
@@ -296,7 +298,7 @@ func (s *service) ConvertQuotation(id, businessID uuid.UUID, input ConvertInput)
 
 	if s.notifier != nil && sale != nil {
 		for _, item := range sale.LineItems {
-			if nerr := s.notifier.NotifyProductLowStock(businessID, item.ProductID); nerr != nil {
+			if nerr := s.notifier.NotifyProductLowStock(businessID, sale.LocationID, item.ProductID); nerr != nil {
 				log.Printf("sales: low-stock notification failed: %v", nerr)
 			}
 		}

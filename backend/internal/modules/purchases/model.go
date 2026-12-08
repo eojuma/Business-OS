@@ -10,6 +10,7 @@ import (
 type Purchase struct {
 	ID         uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	BusinessID uuid.UUID `gorm:"type:uuid;index;not null" json:"business_id"`
+	LocationID uuid.UUID `gorm:"type:uuid;index;not null" json:"location_id"`
 	// PONumber is assigned by the repository on create, e.g. PO-2026-0042.
 	PONumber             string     `gorm:"not null" json:"po_number"`
 	SupplierID           uuid.UUID  `gorm:"type:uuid;index;not null" json:"supplier_id"`

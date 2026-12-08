@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { PageHeader, StatCard, formatMoney } from "@/components/app-shell";
 import { bankTransferMessage } from "@/lib/payments";
+import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import {
@@ -98,6 +99,7 @@ function parseCents(input: string): number {
 
 export default function FinancePage() {
   const { can } = usePermissions();
+  const { selectedId } = useLocations();
   // Finance (summary and expenses) and payments are separate grants: a cashier
   // holds payments:read/manage without finance:read/manage and must still be
   // able to use the payment tabs.
@@ -218,7 +220,7 @@ export default function FinancePage() {
     setError("");
     try {
       if (tab === "overview") {
-        const [s, e] = await Promise.all([api.get("/finance/summary"), api.get("/finance/expenses")]);
+        const [s, e] = await Promise.all([api.get("/finance/summary", { params: selectedId ? { location_id: selectedId } : {} }), api.get("/finance/expenses")]);
         if (myVersion !== requestVersion.current) return;
         setD(s.data.data);
         setExpenses(e.data.data || []);
@@ -239,7 +241,7 @@ export default function FinancePage() {
       if (myVersion !== requestVersion.current) return;
       setError(e.response?.data?.error || "Failed to load data");
     }
-  }, []);
+  }, [selectedId]);
 
   // Point at the active tab, invalidate any in-flight load, and clear stale
   // banners when the tab changes or access is first granted.

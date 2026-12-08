@@ -20,8 +20,8 @@ type inventoryAdapter struct {
 	repo inventory.Repository
 }
 
-func (a *inventoryAdapter) RecordMovementTx(tx *gorm.DB, businessID, productID uuid.UUID, movementType string, quantity int64, note string) error {
-	err := a.repo.RecordMovementTx(tx, businessID, productID, movementType, quantity, note)
+func (a *inventoryAdapter) RecordMovementTx(tx *gorm.DB, businessID, locationID, productID uuid.UUID, movementType string, quantity int64, note string) error {
+	err := a.repo.RecordMovementTx(tx, businessID, locationID, productID, movementType, quantity, note)
 	if errors.Is(err, inventory.ErrInsufficientStock) {
 		return ErrInsufficientStock
 	}

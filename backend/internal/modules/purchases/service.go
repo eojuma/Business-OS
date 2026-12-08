@@ -31,6 +31,7 @@ type ItemInput struct {
 }
 type CreateInput struct {
 	BusinessID, SupplierID uuid.UUID
+	LocationID             *uuid.UUID
 	AmountPaid             int64
 	Note                   string
 	ExpectedAt             *time.Time
@@ -40,6 +41,7 @@ type CreateInput struct {
 
 type UpdateInput struct {
 	SupplierID   uuid.UUID
+	LocationID   *uuid.UUID
 	AmountPaid   int64
 	Note         string
 	ExpectedAt   *time.Time
@@ -63,7 +65,7 @@ type Service interface {
 	Get(id, businessID uuid.UUID) (*Purchase, error)
 	List(businessID uuid.UUID, supplierID *uuid.UUID) ([]Purchase, error)
 	Receive(id, businessID uuid.UUID, input ReceiveInput) (*Purchase, error)
-	ListPaginated(businessID uuid.UUID, page, limit int, status *string, supplierID *uuid.UUID, dateFrom *string, dateTo *string, poNumber *string) ([]Purchase, int64, error)
+	ListPaginated(businessID uuid.UUID, page, limit int, status *string, supplierID *uuid.UUID, locationID *uuid.UUID, dateFrom *string, dateTo *string, poNumber *string) ([]Purchase, int64, error)
 	Update(id, businessID uuid.UUID, input UpdateInput) (*Purchase, error)
 	Delete(id, businessID uuid.UUID) error
 }
@@ -182,8 +184,8 @@ func (s *service) List(businessID uuid.UUID, supplierID *uuid.UUID) ([]Purchase,
 	return s.repo.List(businessID, supplierID)
 }
 
-func (s *service) ListPaginated(businessID uuid.UUID, page, limit int, status *string, supplierID *uuid.UUID, dateFrom *string, dateTo *string, poNumber *string) ([]Purchase, int64, error) {
-	return s.repo.ListPaginated(businessID, page, limit, status, supplierID, dateFrom, dateTo, poNumber)
+func (s *service) ListPaginated(businessID uuid.UUID, page, limit int, status *string, supplierID *uuid.UUID, locationID *uuid.UUID, dateFrom *string, dateTo *string, poNumber *string) ([]Purchase, int64, error) {
+	return s.repo.ListPaginated(businessID, page, limit, status, supplierID, locationID, dateFrom, dateTo, poNumber)
 }
 func (s *service) Receive(id, businessID uuid.UUID, input ReceiveInput) (*Purchase, error) {
 	p, err := s.repo.Receive(id, businessID, input.Items, s.inventory, s.suppliers, s.products)
@@ -212,7 +214,7 @@ func (s *service) Update(id, businessID uuid.UUID, input UpdateInput) (*Purchase
 	if err != nil {
 		return nil, ErrInvalidPurchaseItem
 	}
-	purchase, err := s.repo.Update(id, businessID, input.SupplierID, input.AmountPaid, input.Note, input.ExpectedAt, input.TaxInclusive, taxTotal, withholdingRate, withholding, items)
+	purchase, err := s.repo.Update(id, businessID, input.SupplierID, input.LocationID, input.AmountPaid, input.Note, input.ExpectedAt, input.TaxInclusive, taxTotal, withholdingRate, withholding, items)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrPurchaseNotFound
 	}

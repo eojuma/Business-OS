@@ -13,12 +13,14 @@ const defaultReportDays = 30
 
 type DailySalesReportInput struct {
 	BusinessID uuid.UUID
+	LocationID *uuid.UUID
 	From       *time.Time // nil = default to last 30 days
 	To         *time.Time // nil = default to now
 }
 
 type TaxSummaryReportInput struct {
 	BusinessID uuid.UUID
+	LocationID *uuid.UUID
 	From       *time.Time
 	To         *time.Time
 }
@@ -50,7 +52,7 @@ func (s *service) DailySalesReport(input DailySalesReportInput) ([]DailySalesSum
 		from = *input.From
 	}
 
-	return s.repo.DailySalesSummaries(input.BusinessID, from, to)
+	return s.repo.DailySalesSummaries(input.BusinessID, from, to, input.LocationID)
 }
 
 // TaxSummaryReport returns output, input and withholding tax totals for the
@@ -67,5 +69,5 @@ func (s *service) TaxSummaryReport(input TaxSummaryReportInput) (*TaxSummary, er
 	if from.After(to) {
 		return nil, ErrInvalidDateRange
 	}
-	return s.repo.TaxSummary(input.BusinessID, from, to)
+	return s.repo.TaxSummary(input.BusinessID, from, to, input.LocationID)
 }

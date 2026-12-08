@@ -23,7 +23,7 @@ type Service interface {
 	CreateExpense(CreateExpenseInput) (*Expense, error)
 	ListExpenses(uuid.UUID, time.Time, time.Time) ([]Expense, error)
 	DeleteExpense(uuid.UUID, uuid.UUID) error
-	Summary(uuid.UUID, time.Time, time.Time) (*Summary, error)
+	Summary(uuid.UUID, time.Time, time.Time, *uuid.UUID) (*Summary, error)
 }
 type service struct{ repo Repository }
 
@@ -54,9 +54,9 @@ func (s *service) ListExpenses(id uuid.UUID, from, to time.Time) ([]Expense, err
 func (s *service) DeleteExpense(id, businessID uuid.UUID) error {
 	return s.repo.DeleteExpense(id, businessID)
 }
-func (s *service) Summary(id uuid.UUID, from, to time.Time) (*Summary, error) {
+func (s *service) Summary(id uuid.UUID, from, to time.Time, locationID *uuid.UUID) (*Summary, error) {
 	if err := validateRange(from, to); err != nil {
 		return nil, err
 	}
-	return s.repo.Summary(id, from, to)
+	return s.repo.Summary(id, from, to, locationID)
 }

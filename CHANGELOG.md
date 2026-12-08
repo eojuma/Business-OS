@@ -8,6 +8,11 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- Multi-location inventory: locations CRUD, stock levels and movements per
+  location, atomic stock transfers, location-scoped sales/purchases/returns,
+  location filters for reports, finance and analytics, and low-stock alerts per
+  location.
+
 - Barcode and QR scanning for products, sales, purchases, receiving and
   inventory movements, plus per-business barcode uniqueness and printable
   product labels.

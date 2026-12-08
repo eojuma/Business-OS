@@ -4,23 +4,23 @@ import (
 	"errors"
 	"log"
 
+	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/google/uuid"
 )
 
 var (
 	ErrInsufficientStock = errors.New("insufficient stock for this movement")
 	ErrProductNotFound   = errors.New("product not found in inventory")
+	ErrInvalidTransfer   = errors.New("invalid stock transfer")
 )
 
-// LowStockNotifier is the narrow hook inventory needs from the notifications
-// module. It is satisfied by the notifications generator and wired in
-// routes.go, so inventory never imports notifications directly.
 type LowStockNotifier interface {
-	NotifyProductLowStock(businessID, productID uuid.UUID) error
+	NotifyProductLowStock(businessID, locationID, productID uuid.UUID) error
 }
 
 type RecordMovementInput struct {
 	BusinessID uuid.UUID
+	LocationID *uuid.UUID
 	ProductID  uuid.UUID
 	Type       MovementType
 	Direction  MovementDirection
@@ -28,34 +28,53 @@ type RecordMovementInput struct {
 	Note       string
 }
 
+type TransferRequest struct {
+	BusinessID     uuid.UUID
+	FromLocationID uuid.UUID
+	ToLocationID   uuid.UUID
+	Note           string
+	CreatedBy      *uuid.UUID
+	Items          []TransferItemInput
+}
+
 type Service interface {
 	RecordMovement(input RecordMovementInput) (*StockLevel, *StockMovement, error)
-	GetStockLevel(productID, businessID uuid.UUID) (*StockLevel, error)
-	ListLowStock(businessID uuid.UUID) ([]StockLevel, error)
-	ListMovements(productID, businessID uuid.UUID) ([]StockMovement, error)
+	GetStockLevel(productID, businessID uuid.UUID, locationID *uuid.UUID) (*StockLevel, error)
+	ListStockLevels(businessID uuid.UUID, locationID *uuid.UUID) ([]StockLevel, error)
+	ListLowStock(businessID uuid.UUID, locationID *uuid.UUID) ([]StockLevel, error)
+	ListMovements(productID, businessID uuid.UUID, locationID *uuid.UUID) ([]StockMovement, error)
+	Transfer(input TransferRequest) (*StockTransfer, error)
 }
 
 type service struct {
-	repo     Repository
-	notifier LowStockNotifier
+	repo      Repository
+	locations locations.Repository
+	notifier  LowStockNotifier
 }
 
-func NewService(repo Repository, notifier LowStockNotifier) Service {
-	return &service{repo: repo, notifier: notifier}
+func NewService(repo Repository, locationRepo locations.Repository, notifier LowStockNotifier) Service {
+	return &service{repo: repo, locations: locationRepo, notifier: notifier}
 }
 
-// RecordMovement applies a stock movement and returns the updated level too.
+func (s *service) resolve(businessID uuid.UUID, locationID *uuid.UUID) (uuid.UUID, error) {
+	if s.locations == nil {
+		return uuid.Nil, locations.ErrLocationNotFound
+	}
+	return s.locations.Resolve(businessID, locationID)
+}
+
 func (s *service) RecordMovement(input RecordMovementInput) (*StockLevel, *StockMovement, error) {
+	locationID, err := s.resolve(input.BusinessID, input.LocationID)
+	if err != nil {
+		return nil, nil, err
+	}
 	direction := input.Direction
 	if direction != DirectionOut {
 		direction = DirectionIn
 	}
-
-	// Pre-check so the caller gets a clean error before we open a transaction.
-	// recordMovementCore repeats the check as the authoritative guard.
 	signed := SignedQuantity(input.Type, direction, input.Quantity)
 	if signed < 0 {
-		current, err := s.repo.GetStockLevel(input.ProductID, input.BusinessID)
+		current, err := s.repo.GetStockLevel(input.ProductID, input.BusinessID, locationID)
 		currentQty := int64(0)
 		if err == nil {
 			currentQty = current.Quantity
@@ -64,44 +83,85 @@ func (s *service) RecordMovement(input RecordMovementInput) (*StockLevel, *Stock
 			return nil, nil, ErrInsufficientStock
 		}
 	}
-
-	movement := &StockMovement{
-		BusinessID: input.BusinessID,
-		ProductID:  input.ProductID,
-		Type:       input.Type,
-		Quantity:   input.Quantity,
-		Note:       input.Note,
-	}
-
+	movement := &StockMovement{BusinessID: input.BusinessID, LocationID: locationID, ProductID: input.ProductID, Type: input.Type, Quantity: input.Quantity, Note: input.Note}
 	level, err := s.repo.RecordMovement(movement, direction)
 	if err != nil {
 		return nil, nil, err
 	}
-
-	// Fire the alert immediately so the notifications page updates without
-	// waiting for the scheduled sweep. Best effort: a notification failure
-	// must never roll back a stock movement that already committed.
 	if s.notifier != nil {
-		if nerr := s.notifier.NotifyProductLowStock(input.BusinessID, input.ProductID); nerr != nil {
+		if nerr := s.notifier.NotifyProductLowStock(input.BusinessID, locationID, input.ProductID); nerr != nil {
 			log.Printf("inventory: low-stock notification failed: %v", nerr)
 		}
 	}
-
 	return level, movement, nil
 }
 
-func (s *service) GetStockLevel(productID, businessID uuid.UUID) (*StockLevel, error) {
-	level, err := s.repo.GetStockLevel(productID, businessID)
+func (s *service) GetStockLevel(productID, businessID uuid.UUID, locationID *uuid.UUID) (*StockLevel, error) {
+	resolved, err := s.resolve(businessID, locationID)
+	if err != nil {
+		return nil, err
+	}
+	level, err := s.repo.GetStockLevel(productID, businessID, resolved)
 	if err != nil {
 		return nil, ErrProductNotFound
 	}
 	return level, nil
 }
 
-func (s *service) ListLowStock(businessID uuid.UUID) ([]StockLevel, error) {
-	return s.repo.ListLowStock(businessID)
+func (s *service) ListStockLevels(businessID uuid.UUID, locationID *uuid.UUID) ([]StockLevel, error) {
+	if locationID == nil {
+		return s.repo.ListStockLevels(businessID, nil)
+	}
+	resolved, err := s.resolve(businessID, locationID)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListStockLevels(businessID, &resolved)
 }
 
-func (s *service) ListMovements(productID, businessID uuid.UUID) ([]StockMovement, error) {
-	return s.repo.ListMovements(productID, businessID)
+func (s *service) ListLowStock(businessID uuid.UUID, locationID *uuid.UUID) ([]StockLevel, error) {
+	if locationID == nil {
+		return s.repo.ListLowStock(businessID, nil)
+	}
+	resolved, err := s.resolve(businessID, locationID)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListLowStock(businessID, &resolved)
+}
+
+func (s *service) ListMovements(productID, businessID uuid.UUID, locationID *uuid.UUID) ([]StockMovement, error) {
+	if locationID == nil {
+		return s.repo.ListMovements(productID, businessID, nil)
+	}
+	resolved, err := s.resolve(businessID, locationID)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListMovements(productID, businessID, &resolved)
+}
+
+func (s *service) Transfer(input TransferRequest) (*StockTransfer, error) {
+	if input.FromLocationID == input.ToLocationID {
+		return nil, ErrInvalidTransfer
+	}
+	from, err := s.locations.Resolve(input.BusinessID, &input.FromLocationID)
+	if err != nil {
+		return nil, err
+	}
+	to, err := s.locations.Resolve(input.BusinessID, &input.ToLocationID)
+	if err != nil {
+		return nil, err
+	}
+	if len(input.Items) == 0 {
+		return nil, ErrInvalidTransfer
+	}
+	return s.repo.Transfer(TransferInput{
+		BusinessID:     input.BusinessID,
+		FromLocationID: from,
+		ToLocationID:   to,
+		Note:           input.Note,
+		CreatedBy:      input.CreatedBy,
+		Items:          input.Items,
+	})
 }

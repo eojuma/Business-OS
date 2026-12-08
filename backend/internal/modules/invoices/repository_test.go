@@ -12,6 +12,7 @@ import (
 
 	"github.com/businessos/backend/internal/modules/business"
 	"github.com/businessos/backend/internal/modules/customers"
+	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/businessos/backend/internal/shared/database"
 	"github.com/businessos/backend/internal/shared/migrations"
 	"github.com/google/uuid"
@@ -79,14 +80,18 @@ func seedCustomer(t *testing.T, db *gorm.DB, businessID uuid.UUID, balance int64
 func seedSale(t *testing.T, db *gorm.DB, businessID, customerID uuid.UUID, saleType string, total, discount int64, issue, due time.Time) *Invoice {
 	t.Helper()
 	saleID := uuid.New()
+	locationID, err := locations.NewRepository(db).Resolve(businessID, nil)
+	if err != nil {
+		t.Fatalf("resolve location: %v", err)
+	}
 	if err := db.Exec(
-		`INSERT INTO sales (id, business_id, customer_id, sale_type, total_amount, discount) VALUES (?, ?, ?, ?, ?, ?)`,
-		saleID, businessID, customerID, saleType, total, discount,
+		`INSERT INTO sales (id, business_id, location_id, customer_id, sale_type, total_amount, discount) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		saleID, businessID, locationID, customerID, saleType, total, discount,
 	).Error; err != nil {
 		t.Fatalf("create sale: %v", err)
 	}
 	var invoice *Invoice
-	err := db.Transaction(func(tx *gorm.DB) error {
+	err = db.Transaction(func(tx *gorm.DB) error {
 		var err error
 		invoice, err = CreateForSaleTx(tx, CreateForSaleInput{
 			BusinessID: businessID,

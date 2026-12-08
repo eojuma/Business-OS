@@ -14,7 +14,7 @@ func (testRepository) ListExpenses(uuid.UUID, time.Time, time.Time) ([]Expense, 
 	return nil, nil
 }
 func (testRepository) DeleteExpense(uuid.UUID, uuid.UUID) error { return nil }
-func (testRepository) Summary(uuid.UUID, time.Time, time.Time) (*Summary, error) {
+func (testRepository) Summary(uuid.UUID, time.Time, time.Time, *uuid.UUID) (*Summary, error) {
 	return &Summary{}, nil
 }
 
@@ -28,7 +28,7 @@ func TestCreateExpenseRejectsNonPositiveAmount(t *testing.T) {
 func TestSummaryRejectsInvalidDateRange(t *testing.T) {
 	service := NewService(testRepository{})
 	now := time.Now()
-	if _, err := service.Summary(uuid.New(), now, now.Add(-time.Hour)); err != ErrInvalidDateRange {
+	if _, err := service.Summary(uuid.New(), now, now.Add(-time.Hour), nil); err != ErrInvalidDateRange {
 		t.Fatalf("error = %v, want %v", err, ErrInvalidDateRange)
 	}
 }

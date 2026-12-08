@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/businessos/backend/internal/modules/business"
+	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/businessos/backend/internal/modules/products"
 	"github.com/businessos/backend/internal/shared/database"
 	"github.com/businessos/backend/internal/shared/migrations"
@@ -30,14 +31,20 @@ func createTestProduct(db *gorm.DB, businessID uuid.UUID) *products.Product {
 	return product
 }
 
-func createTestStockLevel(db *gorm.DB, businessID, productID uuid.UUID, quantity, threshold int64) {
+func createTestStockLevel(db *gorm.DB, businessID, productID uuid.UUID, quantity, threshold int64) uuid.UUID {
+	locationID, err := locations.NewRepository(db).Resolve(businessID, nil)
+	if err != nil {
+		panic(err)
+	}
 	stock := map[string]interface{}{
 		"business_id":         businessID,
+		"location_id":         locationID,
 		"product_id":          productID,
 		"quantity":            quantity,
 		"low_stock_threshold": threshold,
 	}
 	db.Table("stock_levels").Create(stock)
+	return locationID
 }
 
 func setupTestDB(t *testing.T) (*gorm.DB, uuid.UUID) {
@@ -368,7 +375,7 @@ func TestRepositoryMarkReadByEntity(t *testing.T) {
 	db.Create(&Notification{BusinessID: businessID, Type: TypeLowStock, EntityID: &entityID, Title: "A", Message: "msg", Read: false})
 	db.Create(&Notification{BusinessID: businessID, Type: TypeLowStock, EntityID: &entityID, Title: "B", Message: "msg", Read: false})
 
-	err := repo.MarkReadByEntity(businessID, TypeLowStock, entityID)
+	err := repo.MarkReadByEntity(businessID, TypeLowStock, entityID, nil)
 	if err != nil {
 		t.Fatalf("MarkReadByEntity failed: %v", err)
 	}
@@ -388,7 +395,7 @@ func TestRepositoryExistsUnread(t *testing.T) {
 	entityID := uuid.New()
 	db.Create(&Notification{BusinessID: businessID, Type: TypeLowStock, EntityID: &entityID, Title: "Test", Message: "msg", Read: false})
 
-	exists, err := repo.ExistsUnread(businessID, TypeLowStock, entityID)
+	exists, err := repo.ExistsUnread(businessID, TypeLowStock, entityID, nil)
 	if err != nil {
 		t.Fatalf("ExistsUnread failed: %v", err)
 	}
@@ -398,7 +405,7 @@ func TestRepositoryExistsUnread(t *testing.T) {
 
 	// Mark as read
 	db.Model(&Notification{}).Where("entity_id = ?", entityID).Update("is_read", true)
-	exists, err = repo.ExistsUnread(businessID, TypeLowStock, entityID)
+	exists, err = repo.ExistsUnread(businessID, TypeLowStock, entityID, nil)
 	if err != nil {
 		t.Fatalf("ExistsUnread failed: %v", err)
 	}
@@ -412,7 +419,7 @@ func TestRepositoryExistsUnreadNotFound(t *testing.T) {
 	db, _ := setupTestDB(t)
 	repo := NewRepository(db)
 
-	exists, err := repo.ExistsUnread(uuid.New(), TypeLowStock, uuid.New())
+	exists, err := repo.ExistsUnread(uuid.New(), TypeLowStock, uuid.New(), nil)
 	if err != nil {
 		t.Fatalf("ExistsUnread failed: %v", err)
 	}

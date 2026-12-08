@@ -15,11 +15,11 @@ type Repository interface {
 	UnreadCount(businessID uuid.UUID) (int64, error)
 	MarkRead(id, businessID uuid.UUID) error
 	MarkAllRead(businessID uuid.UUID) error
-	MarkReadByEntity(businessID uuid.UUID, notificationType string, entityID uuid.UUID) error
+	MarkReadByEntity(businessID uuid.UUID, notificationType string, entityID uuid.UUID, locationID *uuid.UUID) error
 	Create(n *Notification) error
 	Update(n *Notification) error
 	Delete(id, businessID uuid.UUID) error
-	ExistsUnread(businessID uuid.UUID, notificationType string, entityID uuid.UUID) (bool, error)
+	ExistsUnread(businessID uuid.UUID, notificationType string, entityID uuid.UUID, locationID *uuid.UUID) (bool, error)
 }
 
 type repository struct{ db *gorm.DB }
@@ -63,10 +63,13 @@ func (r *repository) MarkAllRead(businessID uuid.UUID) error {
 		Update("is_read", true).Error
 }
 
-func (r *repository) MarkReadByEntity(businessID uuid.UUID, notificationType string, entityID uuid.UUID) error {
-	return r.db.Model(&Notification{}).
-		Where("business_id = ? AND type = ? AND entity_id = ? AND is_read = ?", businessID, notificationType, entityID, false).
-		Update("is_read", true).Error
+func (r *repository) MarkReadByEntity(businessID uuid.UUID, notificationType string, entityID uuid.UUID, locationID *uuid.UUID) error {
+	query := r.db.Model(&Notification{}).
+		Where("business_id = ? AND type = ? AND entity_id = ? AND is_read = ?", businessID, notificationType, entityID, false)
+	if locationID != nil {
+		query = query.Where("location_id = ?", *locationID)
+	}
+	return query.Update("is_read", true).Error
 }
 
 func (r *repository) Create(n *Notification) error {
@@ -100,10 +103,13 @@ func (r *repository) Delete(id, businessID uuid.UUID) error {
 	return nil
 }
 
-func (r *repository) ExistsUnread(businessID uuid.UUID, notificationType string, entityID uuid.UUID) (bool, error) {
+func (r *repository) ExistsUnread(businessID uuid.UUID, notificationType string, entityID uuid.UUID, locationID *uuid.UUID) (bool, error) {
 	var count int64
-	err := r.db.Model(&Notification{}).
-		Where("business_id = ? AND type = ? AND entity_id = ? AND is_read = ?", businessID, notificationType, entityID, false).
-		Count(&count).Error
+	query := r.db.Model(&Notification{}).
+		Where("business_id = ? AND type = ? AND entity_id = ? AND is_read = ?", businessID, notificationType, entityID, false)
+	if locationID != nil {
+		query = query.Where("location_id = ?", *locationID)
+	}
+	err := query.Count(&count).Error
 	return count > 0, err
 }

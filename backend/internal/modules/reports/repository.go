@@ -32,8 +32,8 @@ type TaxSummary struct {
 }
 
 type Repository interface {
-	DailySalesSummaries(businessID uuid.UUID, from, to time.Time) ([]DailySalesSummary, error)
-	TaxSummary(businessID uuid.UUID, from, to time.Time) (*TaxSummary, error)
+	DailySalesSummaries(businessID uuid.UUID, from, to time.Time, locationID *uuid.UUID) ([]DailySalesSummary, error)
+	TaxSummary(businessID uuid.UUID, from, to time.Time, locationID *uuid.UUID) (*TaxSummary, error)
 }
 
 type repository struct {
@@ -47,23 +47,32 @@ func NewRepository(db *gorm.DB) Repository {
 
 // DailySalesSummaries returns daily sales summaries for the given business and
 // date range, net of completed customer returns on the day the return was made.
-func (r *repository) DailySalesSummaries(businessID uuid.UUID, from, to time.Time) ([]DailySalesSummary, error) {
+func (r *repository) DailySalesSummaries(businessID uuid.UUID, from, to time.Time, locationID *uuid.UUID) ([]DailySalesSummary, error) {
 	var results []DailySalesSummary
-
+	locationClause := ""
+	args := []any{businessID, from, to}
+	if locationID != nil {
+		locationClause = " AND location_id = ?"
+		args = append(args, *locationID)
+	}
+	args = append(args, businessID, from, to)
+	if locationID != nil {
+		args = append(args, *locationID)
+	}
 	err := r.db.Raw(`
 		SELECT date, SUM(revenue) AS total_revenue, SUM(sale_count) AS sale_count
 		FROM (
 			SELECT DATE(created_at) AS date, total_amount AS revenue, 1 AS sale_count
 			FROM sales
-			WHERE business_id = ? AND created_at BETWEEN ? AND ?
+			WHERE business_id = ? AND created_at BETWEEN ? AND ?`+locationClause+`
 			UNION ALL
 			SELECT DATE(created_at) AS date, -refund_amount AS revenue, 0 AS sale_count
 			FROM sale_returns
-			WHERE business_id = ? AND status = 'completed' AND created_at BETWEEN ? AND ?
+			WHERE business_id = ? AND status = 'completed' AND created_at BETWEEN ? AND ?`+locationClause+`
 		) daily
 		GROUP BY date
 		ORDER BY date DESC
-	`, businessID, from, to, businessID, from, to).Scan(&results).Error
+	`, args...).Scan(&results).Error
 
 	if err != nil {
 		return nil, err
@@ -73,27 +82,47 @@ func (r *repository) DailySalesSummaries(businessID uuid.UUID, from, to time.Tim
 
 // TaxSummary aggregates output VAT from invoices net of completed returns,
 // input VAT from received purchases, and withholding on received purchases.
-func (r *repository) TaxSummary(businessID uuid.UUID, from, to time.Time) (*TaxSummary, error) {
+func (r *repository) TaxSummary(businessID uuid.UUID, from, to time.Time, locationID *uuid.UUID) (*TaxSummary, error) {
 	summary := &TaxSummary{From: from, To: to, OutputByRate: []TaxRateSummary{}, InputByRate: []TaxRateSummary{}}
+	outputLocation, returnLocation, inputLocation, withholdingLocation := "", "", "", ""
+	outputArgs := []any{businessID, from, to}
+	if locationID != nil {
+		outputLocation = " AND s.location_id = ?"
+		returnLocation = " AND sr.location_id = ?"
+		inputLocation = " AND p.location_id = ?"
+		withholdingLocation = " AND location_id = ?"
+		outputArgs = append(outputArgs, *locationID)
+	}
+	outputArgs = append(outputArgs, businessID, from, to)
+	if locationID != nil {
+		outputArgs = append(outputArgs, *locationID)
+	}
+	inputArgs := []any{businessID, from, to}
+	withholdingArgs := []any{businessID, from, to}
+	if locationID != nil {
+		inputArgs = append(inputArgs, *locationID)
+		withholdingArgs = append(withholdingArgs, *locationID)
+	}
 
 	err := r.db.Raw(`
 		WITH entries AS (
 			SELECT li.tax_rate_id, li.tax_name, li.tax_rate_bps, li.tax_amount
 			FROM sale_line_items li
 			JOIN invoices i ON i.sale_id = li.sale_id
-			WHERE i.business_id = ? AND i.issue_date BETWEEN ? AND ?
+			JOIN sales s ON s.id = i.sale_id
+			WHERE i.business_id = ? AND i.issue_date BETWEEN ? AND ?`+outputLocation+`
 			UNION ALL
 			SELECT ri.tax_rate_id, ri.tax_name, ri.tax_rate_bps, -ri.tax_amount
 			FROM sale_return_items ri
 			JOIN sale_returns sr ON sr.id = ri.return_id
-			WHERE sr.business_id = ? AND sr.status = 'completed' AND sr.created_at BETWEEN ? AND ?
+			WHERE sr.business_id = ? AND sr.status = 'completed' AND sr.created_at BETWEEN ? AND ?`+returnLocation+`
 		)
 		SELECT tax_rate_id, tax_name, tax_rate_bps, COALESCE(SUM(tax_amount), 0) AS tax_amount
 		FROM entries
 		GROUP BY tax_rate_id, tax_name, tax_rate_bps
 		HAVING SUM(tax_amount) <> 0
 		ORDER BY tax_rate_bps DESC`,
-		businessID, from, to, businessID, from, to).Scan(&summary.OutputByRate).Error
+		outputArgs...).Scan(&summary.OutputByRate).Error
 	if err != nil {
 		return nil, err
 	}
@@ -101,11 +130,11 @@ func (r *repository) TaxSummary(businessID uuid.UUID, from, to time.Time) (*TaxS
 		SELECT li.tax_rate_id, li.tax_name, li.tax_rate_bps, COALESCE(SUM(li.tax_amount), 0) AS tax_amount
 		FROM purchase_line_items li
 		JOIN purchases p ON p.id = li.purchase_id
-		WHERE p.business_id = ? AND p.status = 'received' AND p.received_at BETWEEN ? AND ?
+		WHERE p.business_id = ? AND p.status = 'received' AND p.received_at BETWEEN ? AND ?`+inputLocation+`
 		GROUP BY li.tax_rate_id, li.tax_name, li.tax_rate_bps
 		HAVING SUM(li.tax_amount) <> 0
 		ORDER BY li.tax_rate_bps DESC`,
-		businessID, from, to).Scan(&summary.InputByRate).Error
+		inputArgs...).Scan(&summary.InputByRate).Error
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +146,7 @@ func (r *repository) TaxSummary(businessID uuid.UUID, from, to time.Time) (*TaxS
 	}
 	if err := r.db.Table("purchases").
 		Select("COALESCE(SUM(withholding_tax_amount), 0)").
-		Where("business_id = ? AND status = 'received' AND received_at BETWEEN ? AND ?", businessID, from, to).
+		Where("business_id = ? AND status = 'received' AND received_at BETWEEN ? AND ?"+withholdingLocation, withholdingArgs...).
 		Scan(&summary.WithholdingTax).Error; err != nil {
 		return nil, err
 	}

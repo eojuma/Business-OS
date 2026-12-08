@@ -15,6 +15,7 @@ import (
 	"github.com/businessos/backend/internal/modules/finance"
 	"github.com/businessos/backend/internal/modules/inventory"
 	"github.com/businessos/backend/internal/modules/invoices"
+	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/businessos/backend/internal/modules/notifications"
 	"github.com/businessos/backend/internal/modules/payments"
 	"github.com/businessos/backend/internal/modules/products"
@@ -57,6 +58,7 @@ func New(db *gorm.DB, cfg *config.Config) (*gin.Engine, func(context.Context)) {
 	protected := v1.Group("")
 	protected.Use(middleware.RequireAuth(cfg, middleware.RoleFromDB(db)), middleware.RequireRoutePermission(), audit.Middleware(db))
 	{
+		locations.RegisterRoutes(protected, db, cfg)
 		inventory.RegisterRoutes(protected, db, cfg)
 		products.RegisterRoutes(protected, db, cfg)
 		customers.RegisterRoutes(protected, db, cfg)

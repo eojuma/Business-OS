@@ -6,6 +6,7 @@ import { PageHeader, formatMoney } from "@/components/app-shell";
 import { BarcodeScanInput } from "@/components/barcode-scan-input";
 import { QuotationsPanel } from "@/components/quotations-panel";
 import { ReturnsPanel } from "@/components/returns-panel";
+import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { addScannedSaleItem } from "@/lib/scan";
@@ -77,6 +78,7 @@ const SALE_TYPE_LABEL: Record<SaleType, string> = {
 /** Sales entry workspace for roles that can record sales. */
 export default function SalesPage() {
   const { can } = usePermissions();
+  const { selectedId, selected } = useLocations();
   const canCreate = can(PERMISSIONS.salesCreate);
   const canRead = can(PERMISSIONS.salesRead);
   const [tab, setTab] = useState<"sale" | "quotations" | "returns">(can(PERMISSIONS.salesCreate) ? "sale" : "quotations");
@@ -189,6 +191,7 @@ export default function SalesPage() {
     try {
       const payload: any = {
         sale_type: saleType,
+        location_id: selectedId || undefined,
         note,
         items: items.map((i) => ({ product_id: i.productId, quantity: i.quantity })),
       };
@@ -466,6 +469,9 @@ export default function SalesPage() {
 
           <div className="border-t border-border-subtle pt-4">
             <div className="flex items-center justify-between text-sm">
+              <span className="text-muted">Location · {selected?.name || "Default"}</span>
+            </div>
+            <div className="mt-2 flex items-center justify-between text-sm">
               <span className="text-muted">Estimated total</span>
               <span className="text-xl font-bold">{formatMoney(estimatedTotal)}</span>
             </div>

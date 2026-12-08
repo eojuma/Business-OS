@@ -8,6 +8,7 @@ import {
   Contact,
   FileText,
   LayoutDashboard,
+  MapPin,
   Package,
   ScanLine,
   ScrollText,
@@ -50,6 +51,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Inventory",
     items: [
       { href: "/dashboard/products", label: "Products", icon: Package, permission: PERMISSIONS.productsRead },
+      { href: "/dashboard/locations", label: "Locations", icon: MapPin, permission: PERMISSIONS.locationsRead },
       { href: "/dashboard/inventory", label: "Inventory", icon: Boxes, permission: PERMISSIONS.inventoryRead },
       { href: "/dashboard/receipts", label: "Receipt OCR", icon: ScanLine, permission: PERMISSIONS.receiptsUse },
     ],

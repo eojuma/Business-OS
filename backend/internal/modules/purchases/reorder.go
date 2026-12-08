@@ -92,7 +92,13 @@ func (g *ReorderGenerator) Run() (int, error) {
 		      AND active
 		    LIMIT 1
 		) dtr ON TRUE
-		LEFT JOIN stock_levels sl
+		LEFT JOIN (
+		    SELECT business_id, product_id,
+		           SUM(quantity) AS quantity,
+		           MIN(low_stock_threshold) AS low_stock_threshold
+		    FROM stock_levels
+		    GROUP BY business_id, product_id
+		) sl
 		  ON sl.product_id = p.id
 		 AND sl.business_id = p.business_id
 		WHERE p.supplier_id IS NOT NULL

@@ -183,9 +183,9 @@ func TestGeneratorNotifyProductLowStock(t *testing.T) {
 	gen := NewGenerator(db)
 
 	product := createTestProduct(db, businessID)
-	createTestStockLevel(db, businessID, product.ID, 5, 10)
+	locationID := createTestStockLevel(db, businessID, product.ID, 5, 10)
 
-	err := gen.NotifyProductLowStock(businessID, product.ID)
+	err := gen.NotifyProductLowStock(businessID, locationID, product.ID)
 	if err != nil {
 		t.Fatalf("NotifyProductLowStock failed: %v", err)
 	}
@@ -204,9 +204,9 @@ func TestGeneratorNotifyProductLowStockRestocked(t *testing.T) {
 	gen := NewGenerator(db)
 
 	product := createTestProduct(db, businessID)
-	createTestStockLevel(db, businessID, product.ID, 5, 10)
+	locationID := createTestStockLevel(db, businessID, product.ID, 5, 10)
 
-	err := gen.NotifyProductLowStock(businessID, product.ID)
+	err := gen.NotifyProductLowStock(businessID, locationID, product.ID)
 	if err != nil {
 		t.Fatalf("NotifyProductLowStock failed: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestGeneratorNotifyProductLowStockRestocked(t *testing.T) {
 		t.Fatalf("failed to restock: %v", err)
 	}
 
-	err = gen.NotifyProductLowStock(businessID, product.ID)
+	err = gen.NotifyProductLowStock(businessID, locationID, product.ID)
 	if err != nil {
 		t.Fatalf("NotifyProductLowStock after restock failed: %v", err)
 	}
@@ -236,14 +236,14 @@ func TestGeneratorNotifyProductLowStockDeduplication(t *testing.T) {
 	gen := NewGenerator(db)
 
 	product := createTestProduct(db, businessID)
-	createTestStockLevel(db, businessID, product.ID, 5, 10)
+	locationID := createTestStockLevel(db, businessID, product.ID, 5, 10)
 
-	err := gen.NotifyProductLowStock(businessID, product.ID)
+	err := gen.NotifyProductLowStock(businessID, locationID, product.ID)
 	if err != nil {
 		t.Fatalf("NotifyProductLowStock failed: %v", err)
 	}
 
-	err = gen.NotifyProductLowStock(businessID, product.ID)
+	err = gen.NotifyProductLowStock(businessID, locationID, product.ID)
 	if err != nil {
 		t.Fatalf("second NotifyProductLowStock failed: %v", err)
 	}

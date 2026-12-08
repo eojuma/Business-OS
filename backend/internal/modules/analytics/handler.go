@@ -5,6 +5,7 @@ import (
 	"github.com/businessos/backend/internal/shared/middleware"
 	"github.com/businessos/backend/internal/shared/response"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"net/http"
 	"strconv"
 	"time"
@@ -46,7 +47,11 @@ func (h *Handler) Overview(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := h.service.Overview(id, from, to)
+	locationID, ok := analyticsLocation(c)
+	if !ok {
+		return
+	}
+	item, err := h.service.Overview(id, from, to, locationID)
 	if errors.Is(err, ErrInvalidRange) {
 		response.Error(c, http.StatusBadRequest, err.Error())
 		return
@@ -68,7 +73,11 @@ func (h *Handler) TopProducts(c *gin.Context) {
 		return
 	}
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
-	items, err := h.service.TopProducts(id, from, to, limit)
+	locationID, ok := analyticsLocation(c)
+	if !ok {
+		return
+	}
+	items, err := h.service.TopProducts(id, from, to, limit, locationID)
 	if errors.Is(err, ErrInvalidRange) {
 		response.Error(c, http.StatusBadRequest, err.Error())
 		return
@@ -86,10 +95,27 @@ func (h *Handler) SlowMoving(c *gin.Context) {
 		return
 	}
 	days, _ := strconv.Atoi(c.DefaultQuery("days", "60"))
-	items, err := h.service.SlowMoving(id, days)
+	locationID, ok := analyticsLocation(c)
+	if !ok {
+		return
+	}
+	items, err := h.service.SlowMoving(id, days, locationID)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "failed to generate slow-moving product analytics")
 		return
 	}
 	response.Success(c, http.StatusOK, items)
+}
+
+func analyticsLocation(c *gin.Context) (*uuid.UUID, bool) {
+	raw := c.Query("location_id")
+	if raw == "" {
+		return nil, true
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid location_id")
+		return nil, false
+	}
+	return &id, true
 }

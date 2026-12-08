@@ -50,6 +50,9 @@ const (
 	InventoryRead   Permission = "inventory:read"
 	InventoryAdjust Permission = "inventory:adjust"
 
+	LocationsRead   Permission = "locations:read"
+	LocationsManage Permission = "locations:manage"
+
 	CustomerRead    Permission = "customers:read"
 	CustomerManage  Permission = "customers:manage"
 	CustomerPayment Permission = "customers:payment"
@@ -91,6 +94,7 @@ var allPermissions = []Permission{
 	DeliveryRead, DeliveryCreate, DeliveryUpdate, DeliveryDelete,
 	ProductRead, ProductManage, ProductDelete,
 	InventoryRead, InventoryAdjust,
+	LocationsRead, LocationsManage,
 	CustomerRead, CustomerManage, CustomerPayment,
 	SupplierRead, SupplierManage, SupplierPayment, SupplierDelete,
 	FinanceRead, FinanceManage, FinanceDelete,
@@ -114,6 +118,7 @@ var matrix = map[string]map[Permission]bool{
 		DeliveryRead, DeliveryCreate, DeliveryUpdate, DeliveryDelete,
 		ProductRead, ProductManage, ProductDelete,
 		InventoryRead, InventoryAdjust,
+		LocationsRead, LocationsManage,
 		CustomerRead, CustomerManage, CustomerPayment,
 		SupplierRead, SupplierManage, SupplierPayment, SupplierDelete,
 		FinanceRead, FinanceManage, FinanceDelete,
@@ -129,6 +134,7 @@ var matrix = map[string]map[Permission]bool{
 		InvoiceRead, InvoicePayment,
 		ProductRead,
 		InventoryRead,
+		LocationsRead,
 		CustomerRead, CustomerManage, CustomerPayment,
 		SupplierRead,
 		DeliveryRead, DeliveryCreate, DeliveryUpdate,
@@ -146,6 +152,7 @@ var matrix = map[string]map[Permission]bool{
 		DeliveryRead,
 		ProductRead,
 		InventoryRead,
+		LocationsRead,
 		CustomerRead, CustomerPayment,
 		SupplierRead, SupplierPayment,
 		FinanceRead, FinanceManage,
@@ -161,6 +168,7 @@ var matrix = map[string]map[Permission]bool{
 		DeliveryRead, DeliveryUpdate,
 		ProductRead,
 		InventoryRead, InventoryAdjust,
+		LocationsRead,
 		SupplierRead,
 		NotificationRead, NotificationWrite,
 		AssistantUse,

@@ -8,6 +8,7 @@ import (
 	"github.com/businessos/backend/internal/shared/middleware"
 	"github.com/businessos/backend/internal/shared/response"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 const dateFormat = "2006-01-02" // Go's reference date, means YYYY-MM-DD
@@ -32,6 +33,14 @@ func (h *Handler) DailySales(c *gin.Context) {
 	}
 
 	input := DailySalesReportInput{BusinessID: businessID}
+	if raw := c.Query("location_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid location_id")
+			return
+		}
+		input.LocationID = &id
+	}
 
 	if fromStr := c.Query("from"); fromStr != "" {
 		from, err := time.Parse(dateFormat, fromStr)
@@ -68,6 +77,14 @@ func (h *Handler) TaxSummary(c *gin.Context) {
 		return
 	}
 	input := TaxSummaryReportInput{BusinessID: businessID}
+	if raw := c.Query("location_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid location_id")
+			return
+		}
+		input.LocationID = &id
+	}
 	if fromStr := c.Query("from"); fromStr != "" {
 		from, err := time.Parse(dateFormat, fromStr)
 		if err != nil {

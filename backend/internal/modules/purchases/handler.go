@@ -27,9 +27,10 @@ type itemRequest struct {
 	Note      string `json:"note"`
 }
 type createRequest struct {
-	SupplierID string `json:"supplier_id" binding:"required,uuid"`
-	AmountPaid int64  `json:"amount_paid"`
-	Note       string `json:"note"`
+	SupplierID string  `json:"supplier_id" binding:"required,uuid"`
+	LocationID *string `json:"location_id"`
+	AmountPaid int64   `json:"amount_paid"`
+	Note       string  `json:"note"`
 	// ExpectedAt is a calendar date (YYYY-MM-DD); legacy RFC3339 timestamps are
 	// still accepted so existing clients keep working.
 	ExpectedAt   *string       `json:"expected_at"`
@@ -84,7 +85,16 @@ func (h *Handler) Create(c *gin.Context) {
 		productID, _ := uuid.Parse(item.ProductID)
 		items = append(items, ItemInput{ProductID: productID, Quantity: item.Quantity, UnitCost: item.UnitCost, Note: item.Note})
 	}
-	purchase, err := h.service.Create(CreateInput{BusinessID: businessID, SupplierID: supplierID, AmountPaid: req.AmountPaid, Note: req.Note, ExpectedAt: expectedAt, TaxInclusive: req.TaxInclusive, Items: items})
+	var locationID *uuid.UUID
+	if req.LocationID != nil && *req.LocationID != "" {
+		parsed, err := uuid.Parse(*req.LocationID)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid location_id")
+			return
+		}
+		locationID = &parsed
+	}
+	purchase, err := h.service.Create(CreateInput{BusinessID: businessID, SupplierID: supplierID, LocationID: locationID, AmountPaid: req.AmountPaid, Note: req.Note, ExpectedAt: expectedAt, TaxInclusive: req.TaxInclusive, Items: items})
 	if errors.Is(err, suppliers.ErrSupplierNotFound) || errors.Is(err, products.ErrProductNotFound) {
 		response.Error(c, http.StatusNotFound, err.Error())
 		return
@@ -129,6 +139,15 @@ func (h *Handler) List(c *gin.Context) {
 		}
 		supplierIDPtr = &parsed
 	}
+	var locationIDPtr *uuid.UUID
+	if raw := c.Query("location_id"); raw != "" {
+		parsed, err := uuid.Parse(raw)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid location_id")
+			return
+		}
+		locationIDPtr = &parsed
+	}
 	dateFrom := c.Query("date_from")
 	dateTo := c.Query("date_to")
 	poNumber := c.Query("po_number")
@@ -136,7 +155,7 @@ func (h *Handler) List(c *gin.Context) {
 	if poNumber != "" {
 		poNumberPtr = &poNumber
 	}
-	items, total, err := h.service.ListPaginated(businessID, page, limit, &status, supplierIDPtr, &dateFrom, &dateTo, poNumberPtr)
+	items, total, err := h.service.ListPaginated(businessID, page, limit, &status, supplierIDPtr, locationIDPtr, &dateFrom, &dateTo, poNumberPtr)
 	if err != nil {
 		response.Error(c, http.StatusInternalServerError, "failed to list purchases")
 		return
@@ -269,8 +288,18 @@ func (h *Handler) Update(c *gin.Context) {
 		}
 		items = append(items, ItemInput{ProductID: productID, Quantity: item.Quantity, UnitCost: item.UnitCost, Note: item.Note})
 	}
+	var locationID *uuid.UUID
+	if req.LocationID != nil && *req.LocationID != "" {
+		parsed, err := uuid.Parse(*req.LocationID)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid location_id")
+			return
+		}
+		locationID = &parsed
+	}
 	purchase, err := h.service.Update(id, businessID, UpdateInput{
 		SupplierID:   supplierID,
+		LocationID:   locationID,
 		AmountPaid:   req.AmountPaid,
 		Note:         req.Note,
 		ExpectedAt:   expectedAt,

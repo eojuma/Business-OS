@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeftRight, Loader2 } from "lucide-react";
+import { ArrowLeftRight, Download, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { BarcodeScanInput } from "@/components/barcode-scan-input";
 import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
+import { downloadStockReportPdf } from "@/lib/pdf/service";
 import { PERMISSIONS } from "@/lib/permissions";
 
 interface Product {
@@ -34,6 +35,8 @@ export default function InventoryPage() {
   const [levels, setLevels] = useState<Record<string, StockLevel>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfError, setPdfError] = useState("");
 
   const [productId, setProductId] = useState("");
   const [type, setType] = useState("restock");
@@ -160,7 +163,30 @@ export default function InventoryPage() {
           <h1 className="mt-1 text-2xl font-semibold">Stock levels</h1>
           <p className="mt-1 text-sm text-muted">{selected?.name || "Select a location"} · movements and transfers are recorded here.</p>
         </div>
+        <button
+          type="button"
+          className="btn-secondary"
+          disabled={pdfBusy || products.length === 0}
+          onClick={async () => {
+            setPdfBusy(true);
+            setPdfError("");
+            try {
+              await downloadStockReportPdf(
+                products.map((product) => ({ ...product })),
+                Object.values(levels),
+                selected?.name || "Selected location",
+              );
+            } catch (e) {
+              setPdfError(errorMessage(e, "Could not generate the stock report PDF"));
+            } finally {
+              setPdfBusy(false);
+            }
+          }}
+        >
+          <Download size={15} /> {pdfBusy ? "Generating…" : "Export stock PDF"}
+        </button>
       </div>
+      {pdfError && <p className="mb-4 rounded-lg bg-danger-soft p-3 text-sm text-danger">{pdfError}</p>}
 
       {error && <p className="mb-4 rounded-lg bg-danger-soft p-3 text-sm text-danger">{error}</p>}
 

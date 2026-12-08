@@ -17,6 +17,9 @@ func (testRepository) DeleteExpense(uuid.UUID, uuid.UUID) error { return nil }
 func (testRepository) Summary(uuid.UUID, time.Time, time.Time, *uuid.UUID) (*Summary, error) {
 	return &Summary{}, nil
 }
+func (testRepository) ForecastSources(uuid.UUID, *uuid.UUID, time.Time, int) (*ForecastSources, error) {
+	return &ForecastSources{}, nil
+}
 
 func TestCreateExpenseRejectsNonPositiveAmount(t *testing.T) {
 	service := NewService(testRepository{})

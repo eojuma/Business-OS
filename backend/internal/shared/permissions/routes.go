@@ -30,6 +30,7 @@ var routePermissions = map[string]Permission{
 	"GET /api/v1/finance/expenses":                     FinanceRead,
 	"DELETE /api/v1/finance/expenses/:id":              FinanceDelete,
 	"GET /api/v1/finance/summary":                      FinanceRead,
+	"GET /api/v1/finance/cash-flow-forecast":           FinanceRead,
 	"GET /api/v1/locations":                            LocationsRead,
 	"GET /api/v1/locations/default":                    LocationsRead,
 	"POST /api/v1/locations":                           LocationsManage,

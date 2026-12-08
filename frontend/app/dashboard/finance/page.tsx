@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { CashFlowChart } from "@/components/cash-flow-chart";
 import { PageHeader, StatCard, formatMoney } from "@/components/app-shell";
+import { forecastLabel, type CashFlowForecast } from "@/lib/forecast";
 import { bankTransferMessage } from "@/lib/payments";
 import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -78,10 +80,11 @@ type ReviewItem = {
   transaction_status: string;
 };
 
-type TabType = "overview" | "mpesa" | "bank" | "review";
+type TabType = "overview" | "forecast" | "mpesa" | "bank" | "review";
 
 const TAB_LABELS: Record<TabType, string> = {
   overview: "Overview & Expenses",
+  forecast: "Cash Flow Forecast",
   mpesa: "M-Pesa Payments",
   bank: "Bank Transfers",
   review: "Review Queue",
@@ -116,6 +119,11 @@ export default function FinancePage() {
   const [bankTxs, setBankTxs] = useState<BankTx[]>([]);
   const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
   const [error, setError] = useState("");
+  const [forecast, setForecast] = useState<CashFlowForecast | null>(null);
+  const [forecastLoading, setForecastLoading] = useState(false);
+  const [forecastError, setForecastError] = useState("");
+  const [forecastOpening, setForecastOpening] = useState("0");
+  const [forecastOpeningCents, setForecastOpeningCents] = useState(0);
   const [message, setMessage] = useState("");
   // Non-fatal results, such as a statement import that rejected some rows.
   const [warning, setWarning] = useState("");
@@ -138,7 +146,7 @@ export default function FinancePage() {
   // the payment tabs are payment-gated.
   const visibleTabs = useMemo<TabType[]>(() => {
     const tabs: TabType[] = [];
-    if (canFinanceView) tabs.push("overview");
+    if (canFinanceView) tabs.push("overview", "forecast");
     if (canPaymentView) tabs.push("mpesa", "bank", "review");
     return tabs;
   }, [canFinanceView, canPaymentView]);
@@ -242,6 +250,20 @@ export default function FinancePage() {
       setError(e.response?.data?.error || "Failed to load data");
     }
   }, [selectedId]);
+
+  useEffect(() => {
+    if (activeTab !== "forecast" || !canFinanceView) return;
+    let active = true;
+    setForecastLoading(true);
+    setForecastError("");
+    const params: Record<string, string | number> = { opening_cash: forecastOpeningCents };
+    if (selectedId) params.location_id = selectedId;
+    api.get("/finance/cash-flow-forecast", { params })
+      .then((res) => { if (active) setForecast(res.data.data); })
+      .catch((e) => { if (active) setForecastError(e.response?.data?.error || "Failed to load cash flow forecast"); })
+      .finally(() => { if (active) setForecastLoading(false); });
+    return () => { active = false; };
+  }, [activeTab, canFinanceView, selectedId, forecastOpeningCents]);
 
   // Point at the active tab, invalidate any in-flight load, and clear stale
   // banners when the tab changes or access is first granted.
@@ -1226,6 +1248,83 @@ export default function FinancePage() {
           </form>
         </div>
       )}
+      {activeTab === "forecast" && (
+        <div role="tabpanel" id="panel-forecast" aria-labelledby="tab-forecast">
+          <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">Cash flow forecast</h2>
+              <p className="mt-1 text-sm text-muted">Known receivables, payables and historical recurring costs for the next 90 days.</p>
+            </div>
+            <div className="flex items-end gap-2">
+              <label className="text-xs font-semibold text-muted">Opening cash (KSh)
+                <input className="field mt-1 w-36" type="number" min="0" step="0.01" value={forecastOpening} onChange={(e) => setForecastOpening(e.target.value)} onBlur={() => setForecastOpeningCents(parseCents(forecastOpening || "0"))} />
+              </label>
+              <button type="button" className="btn-secondary" onClick={() => setForecastOpeningCents(parseCents(forecastOpening || "0"))}>Refresh</button>
+            </div>
+          </div>
+          {forecastError && <p className="mb-4 rounded-lg bg-danger-soft p-3 text-sm text-danger">{forecastError}</p>}
+          {forecastLoading ? (
+            <p className="text-sm text-muted">Building forecast…</p>
+          ) : !forecast ? (
+            <p className="text-sm text-muted">No forecast data available.</p>
+          ) : (
+            <>
+              <div className="mb-4 grid gap-3 sm:grid-cols-3">
+                {forecast.summaries.map((summary) => (
+                  <div key={summary.days} className="rounded-lg border border-border-subtle p-4">
+                    <p className="text-xs uppercase tracking-wide text-muted">{summary.days} days</p>
+                    <p className={`mt-1 text-xl font-semibold ${summary.closing_cash < 0 ? "text-danger" : ""}`}>{formatMoney(summary.closing_cash)}</p>
+                    <p className="mt-1 text-xs text-muted">In {formatMoney(summary.inflow)} · Out {formatMoney(summary.outflow)} · Net {formatMoney(summary.net)}</p>
+                  </div>
+                ))}
+              </div>
+              <CashFlowChart series={forecast.series} />
+              <div className="mt-6 grid gap-6 xl:grid-cols-2">
+                <section className="panel p-5">
+                  <p className="eyebrow">Receivables</p>
+                  <h3 className="mt-1 font-bold">Expected inflows</h3>
+                  <div className="mt-3 space-y-2 text-sm">
+                    {forecast.receivables.length === 0 ? <p className="text-muted">No open invoices.</p> : forecast.receivables.slice(0, 12).map((row) => (
+                      <div key={row.ID} className="flex items-center justify-between gap-3 border-t border-border-subtle py-2">
+                        <div><p className="font-semibold">{row.Reference}</p><p className="text-xs text-muted">{row.Counterparty}{row.Overdue ? " · overdue" : ""}</p></div>
+                        <span className="font-semibold">{formatMoney(row.Amount)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+                <section className="panel p-5">
+                  <p className="eyebrow">Payables</p>
+                  <h3 className="mt-1 font-bold">Expected outflows</h3>
+                  <div className="mt-3 space-y-2 text-sm">
+                    {forecast.payables.length === 0 ? <p className="text-muted">No due-dated payables.</p> : forecast.payables.slice(0, 12).map((row) => (
+                      <div key={row.ID} className="flex items-center justify-between gap-3 border-t border-border-subtle py-2">
+                        <div><p className="font-semibold">{row.Reference}</p><p className="text-xs text-muted">{row.Counterparty}{row.Overdue ? " · overdue" : ""}</p></div>
+                        <span className="font-semibold">{formatMoney(row.Amount)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </div>
+              <section className="panel mt-6 p-5">
+                <p className="eyebrow">Assumptions</p>
+                <div className="mt-2 flex items-center gap-2 text-sm font-semibold"><span className={`rounded-full px-2.5 py-1 text-xs ${forecast.confidence === "high" ? "bg-primary-soft text-primary" : forecast.confidence === "medium" ? "bg-warning-soft text-warning-strong" : "bg-danger-soft text-danger"}`}>{forecastLabel(forecast.confidence)}</span></div>
+                <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-muted">
+                  {forecast.assumptions.map((assumption) => <li key={assumption}>{assumption}</li>)}
+                  {forecast.confidence_notes.map((note) => <li key={note}>{note}</li>)}
+                </ul>
+                {forecast.recurring_costs.length > 0 && (
+                  <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                    {forecast.recurring_costs.map((row) => (
+                      <div key={row.category} className="flex justify-between rounded-lg bg-surface-muted p-3 text-sm"><span>{row.category}</span><span className="font-semibold">{formatMoney(row.monthly_amount)}/mo</span></div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+        </div>
+      )}
+
     </>
   );
 }

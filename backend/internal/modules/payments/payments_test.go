@@ -755,6 +755,10 @@ func (m *mockFinanceService) Summary(uuid.UUID, time.Time, time.Time, *uuid.UUID
 	return nil, nil
 }
 
+func (m *mockFinanceService) CashFlowForecast(uuid.UUID, *uuid.UUID, int64, time.Time) (*finance.CashFlowForecast, error) {
+	return &finance.CashFlowForecast{}, nil
+}
+
 func computeHMAC(secret string, body []byte) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(body)

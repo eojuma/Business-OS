@@ -13,4 +13,5 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	group.GET("/expenses", h.ListExpenses)
 	group.DELETE("/expenses/:id", h.DeleteExpense)
 	group.GET("/summary", h.Summary)
+	group.GET("/cash-flow-forecast", h.CashFlowForecast)
 }

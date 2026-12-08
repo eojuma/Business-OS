@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Package, Plus, Truck, CheckCircle2, XCircle, Clock, FileText } from "lucide-react";
+import { Package, Plus, Truck, CheckCircle2, XCircle, Clock, Download, FileText } from "lucide-react";
 import { api } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { usePermissions } from "@/hooks/usePermissions";
+import { downloadDeliveryNotePdf } from "@/lib/pdf/service";
 import { PERMISSIONS } from "@/lib/permissions";
 
 type DeliveryItem = { id?: string; product_id: string; quantity: number };
@@ -66,6 +67,8 @@ export default function DeliveriesPage() {
 
   const [noteFor, setNoteFor] = useState<Delivery | null>(null);
   const [noteData, setNoteData] = useState<any>(null);
+  const [notePdfBusy, setNotePdfBusy] = useState(false);
+  const [notePdfError, setNotePdfError] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -352,12 +355,54 @@ export default function DeliveriesPage() {
 
       {noteFor && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="panel w-full max-w-md p-6">
-            <div className="mb-4 flex items-center justify-between">
+          <div className="panel w-full max-w-2xl p-6">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-lg font-semibold">Delivery Note</h3>
-              <button className="btn-secondary text-xs" onClick={() => setNoteFor(null)}>Close</button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="btn-primary text-xs"
+                  disabled={!noteData || notePdfBusy}
+                  onClick={async () => {
+                    if (!noteData) return;
+                    setNotePdfBusy(true);
+                    setNotePdfError("");
+                    try {
+                      await downloadDeliveryNotePdf(noteData);
+                    } catch (e: any) {
+                      setNotePdfError(e.response?.data?.error || e.message || "Could not generate the delivery note PDF");
+                    } finally {
+                      setNotePdfBusy(false);
+                    }
+                  }}
+                >
+                  <Download size={14} /> {notePdfBusy ? "Generating…" : "Download PDF"}
+                </button>
+                <button className="btn-secondary text-xs" onClick={() => setNoteFor(null)}>Close</button>
+              </div>
             </div>
-            <pre className="max-h-80 overflow-auto rounded bg-muted-soft p-3 text-xs">{JSON.stringify(noteData, null, 2)}</pre>
+            {notePdfError && <p className="mb-3 rounded-lg bg-danger-soft p-3 text-sm text-danger">{notePdfError}</p>}
+            {noteData ? (
+              <div className="space-y-3 text-sm">
+                <div className="grid gap-3 rounded-lg border border-border-subtle p-3 sm:grid-cols-2">
+                  <div><p className="text-xs text-muted">Source</p><p className="font-semibold capitalize">{noteData.source_type} {String(noteData.source_id).slice(0, 8).toUpperCase()}</p></div>
+                  <div><p className="text-xs text-muted">Status</p><p className="font-semibold capitalize">{noteData.status}</p></div>
+                  <div><p className="text-xs text-muted">Carrier</p><p>{noteData.carrier || "—"}</p></div>
+                  <div><p className="text-xs text-muted">Tracking</p><p>{noteData.tracking_number || "—"}</p></div>
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-border-subtle">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-surface-muted text-xs uppercase text-muted"><tr><th className="px-3 py-2">Product ID</th><th className="px-3 py-2 text-right">Quantity</th></tr></thead>
+                    <tbody>
+                      {(noteData.items || []).map((item: any, index: number) => (
+                        <tr key={item.id || index} className="border-t border-border-subtle"><td className="px-3 py-2 font-mono text-xs">{String(item.product_id).slice(0, 8).toUpperCase()}</td><td className="px-3 py-2 text-right">{item.quantity}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {noteData.notes && <p className="rounded-lg bg-surface-muted p-3 text-muted">{noteData.notes}</p>}
+              </div>
+            ) : <p className="text-sm text-muted">Loading delivery note…</p>}
           </div>
         </div>
       )}

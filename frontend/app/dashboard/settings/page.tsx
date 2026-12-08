@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { UserPlus, Users, Link2, Unlink } from "lucide-react";
+import { Building2, UserPlus, Users, Link2, Unlink } from "lucide-react";
 import { api } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { GoogleSignIn } from "@/components/google-signin";
@@ -9,6 +9,15 @@ import { TaxRatesPanel } from "@/components/tax-rates-panel";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { ROLES, ROLE_LABELS, roleLabel } from "@/lib/permissions";
+
+type BusinessProfile = {
+  name: string;
+  phone: string;
+  email: string;
+  address: string;
+  logo_url: string;
+  currency?: string;
+};
 
 type User = {
   id: string;
@@ -26,6 +35,7 @@ export default function SettingsPage() {
   const canReadTeam = can(PERMISSIONS.teamRead);
   const canManageTeam = can(PERMISSIONS.teamManage);
   const canManageFinance = can(PERMISSIONS.financeManage);
+  const canManageBusiness = can(PERMISSIONS.businessManage);
   const [users, setUsers] = useState<User[]>([]);
   const [me, setMe] = useState<User | null>(null);
   const [name, setName] = useState("");
@@ -34,6 +44,9 @@ export default function SettingsPage() {
   const [role, setRole] = useState("cashier");
   const [error, setError] = useState("");
   const [teamError, setTeamError] = useState("");
+  const [business, setBusiness] = useState<BusinessProfile | null>(null);
+  const [businessNotice, setBusinessNotice] = useState("");
+  const [businessSaving, setBusinessSaving] = useState(false);
   const [accountNotice, setAccountNotice] = useState("");
   const [unlinking, setUnlinking] = useState(false);
   const [updatingRoleIds, setUpdatingRoleIds] = useState<Set<string>>(new Set());
@@ -63,6 +76,35 @@ export default function SettingsPage() {
     loadMe();
     if (canReadTeam) loadTeam();
   }, [canReadTeam]);
+
+  useEffect(() => {
+    if (!canManageBusiness) return;
+    api.get("/business")
+      .then((res) => setBusiness(res.data.data || null))
+      .catch((e) => setTeamError(e.response?.data?.error || "Failed to load business profile"));
+  }, [canManageBusiness]);
+
+  async function saveBusiness(event: React.FormEvent) {
+    event.preventDefault();
+    if (!business) return;
+    setBusinessSaving(true);
+    setBusinessNotice("");
+    try {
+      const res = await api.patch("/business", {
+        name: business.name,
+        phone: business.phone,
+        email: business.email,
+        address: business.address,
+        logo_url: business.logo_url,
+      });
+      setBusiness(res.data.data);
+      setBusinessNotice("Business profile saved.");
+    } catch (e: any) {
+      setBusinessNotice(e.response?.data?.error || "Failed to save the business profile");
+    } finally {
+      setBusinessSaving(false);
+    }
+  }
 
   /** Creates a team member with the selected role. */
   async function add(e: React.FormEvent) {
@@ -189,6 +231,30 @@ export default function SettingsPage() {
           </div>
         </div>
       </section>
+
+      {canManageBusiness && business && (
+        <section className="mb-6">
+          <form onSubmit={saveBusiness} className="panel p-5">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="eyebrow">Branding</p>
+                <h2 className="mt-1 text-lg font-bold">Business profile</h2>
+                <p className="mt-1 text-sm text-muted">Used at the top of invoices, delivery notes and stock reports.</p>
+              </div>
+              <span className="rounded-lg bg-primary-soft p-2.5 text-primary"><Building2 size={18} /></span>
+            </div>
+            {businessNotice && <p className={`mt-4 rounded-lg p-3 text-sm ${businessNotice === "Business profile saved." ? "bg-primary-soft text-primary" : "bg-danger-soft text-danger"}`}>{businessNotice}</p>}
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-semibold text-muted">Business name<input className="field mt-1" value={business.name} onChange={(e) => setBusiness({ ...business, name: e.target.value })} required /></label>
+              <label className="text-xs font-semibold text-muted">Phone<input className="field mt-1" value={business.phone} onChange={(e) => setBusiness({ ...business, phone: e.target.value })} /></label>
+              <label className="text-xs font-semibold text-muted">Email<input className="field mt-1" type="email" value={business.email} onChange={(e) => setBusiness({ ...business, email: e.target.value })} /></label>
+              <label className="text-xs font-semibold text-muted">Address<input className="field mt-1" value={business.address} onChange={(e) => setBusiness({ ...business, address: e.target.value })} /></label>
+              <label className="text-xs font-semibold text-muted sm:col-span-2">Logo URL <span className="font-normal text-subtle">(HTTPS or data:image)</span><input className="field mt-1" value={business.logo_url} onChange={(e) => setBusiness({ ...business, logo_url: e.target.value })} placeholder="https://example.com/logo.png" /></label>
+            </div>
+            <button className="btn-primary mt-4" disabled={businessSaving}>{businessSaving ? "Saving…" : "Save business profile"}</button>
+          </form>
+        </section>
+      )}
 
       {canManageFinance && <TaxRatesPanel />}
 

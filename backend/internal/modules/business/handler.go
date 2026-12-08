@@ -72,6 +72,7 @@ type updateRequest struct {
 	Phone   *string `json:"phone"`
 	Email   *string `json:"email"`
 	Address *string `json:"address"`
+	LogoURL *string `json:"logo_url"`
 }
 
 func (h *Handler) Update(c *gin.Context) {
@@ -92,6 +93,7 @@ func (h *Handler) Update(c *gin.Context) {
 		Phone:   req.Phone,
 		Email:   req.Email,
 		Address: req.Address,
+		LogoURL: req.LogoURL,
 	})
 	if err != nil {
 		if errors.Is(err, ErrBusinessNotFound) {

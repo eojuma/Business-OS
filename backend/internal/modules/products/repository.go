@@ -1,6 +1,8 @@
 package products
 
 import (
+	"errors"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -13,7 +15,8 @@ type Repository interface {
 	List(businessID uuid.UUID) ([]Product, error)
 	Update(p *Product) error
 	Delete(id, businessID uuid.UUID) error
-	GetPricing(businessID, productID uuid.UUID) (name string, price, costPrice int64, err error)
+	GetPricing(businessID, productID uuid.UUID) (Pricing, error)
+	ValidateTaxRate(businessID, taxRateID uuid.UUID) (bool, error)
 	UpdateCostPriceTx(tx *gorm.DB, businessID, productID uuid.UUID, costPrice int64) error
 }
 
@@ -34,18 +37,107 @@ func (r *repository) FindByID(id, businessID uuid.UUID) (*Product, error) {
 	if err := r.db.Where("id = ? AND business_id = ?", id, businessID).First(&p).Error; err != nil {
 		return nil, err
 	}
+	if err := r.enrichTax([]*Product{&p}, businessID); err != nil {
+		return nil, err
+	}
 	return &p, nil
 }
 
-func (r *repository) GetPricing(businessID, productID uuid.UUID) (string, int64, int64, error) {
+func (r *repository) GetPricing(businessID, productID uuid.UUID) (Pricing, error) {
 	var p Product
-	err := r.db.Select("name", "price", "cost_price").
+	err := r.db.Select("name", "price", "cost_price", "tax_rate_id", "price_includes_tax").
 		Where("id = ? AND business_id = ?", productID, businessID).
 		First(&p).Error
 	if err != nil {
-		return "", 0, 0, err
+		return Pricing{}, err
 	}
-	return p.Name, p.Price, p.CostPrice, nil
+	pricing := Pricing{
+		Name:             p.Name,
+		Price:            p.Price,
+		CostPrice:        p.CostPrice,
+		TaxRateID:        p.TaxRateID,
+		PriceIncludesTax: p.PriceIncludesTax,
+	}
+	if err := r.enrichTax([]*Product{&p}, businessID); err != nil {
+		return Pricing{}, err
+	}
+	pricing.TaxName = p.TaxName
+	pricing.TaxRateBps = p.TaxRateBps
+	return pricing, nil
+}
+
+func (r *repository) ValidateTaxRate(businessID, taxRateID uuid.UUID) (bool, error) {
+	var count int64
+	err := r.db.Table("tax_rates").
+		Where("id = ? AND business_id = ? AND kind = ? AND active", taxRateID, businessID, "vat").
+		Count(&count).Error
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+type taxRateRow struct {
+	ID      uuid.UUID
+	Name    string
+	RateBps int64
+	Active  bool
+}
+
+// enrichTax fills the derived tax fields. A product without an explicit rate
+// uses the business default VAT rate so a single default applies to the whole
+// catalogue; an explicit rate always wins, including an inactive one so a
+// deactivated rate does not silently change prices.
+func (r *repository) enrichTax(products []*Product, businessID uuid.UUID) error {
+	ids := make([]uuid.UUID, 0)
+	seen := make(map[uuid.UUID]struct{})
+	for _, p := range products {
+		if p.TaxRateID == nil {
+			continue
+		}
+		if _, ok := seen[*p.TaxRateID]; ok {
+			continue
+		}
+		seen[*p.TaxRateID] = struct{}{}
+		ids = append(ids, *p.TaxRateID)
+	}
+	rates := make(map[uuid.UUID]taxRateRow, len(ids))
+	if len(ids) > 0 {
+		var rows []taxRateRow
+		if err := r.db.Table("tax_rates").Select("id, name, rate_bps, active").
+			Where("business_id = ? AND id IN ?", businessID, ids).Scan(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			rates[row.ID] = row
+		}
+	}
+	var defaultRate *taxRateRow
+	var row taxRateRow
+	if err := r.db.Table("tax_rates").Select("id, name, rate_bps, active").
+		Where("business_id = ? AND kind = ? AND is_default AND active", businessID, "vat").
+		First(&row).Error; err == nil {
+		defaultRate = &row
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	for _, p := range products {
+		var selected *taxRateRow
+		if p.TaxRateID != nil {
+			if rate, ok := rates[*p.TaxRateID]; ok {
+				selected = &rate
+			}
+		}
+		if selected == nil {
+			selected = defaultRate
+		}
+		if selected != nil {
+			p.TaxName = selected.Name
+			p.TaxRateBps = selected.RateBps
+			p.TaxActive = selected.Active
+		}
+	}
+	return nil
 }
 
 func (r *repository) UpdateCostPriceTx(tx *gorm.DB, businessID, productID uuid.UUID, costPrice int64) error {
@@ -62,6 +154,13 @@ func (r *repository) UpdateCostPriceTx(tx *gorm.DB, businessID, productID uuid.U
 func (r *repository) List(businessID uuid.UUID) ([]Product, error) {
 	var products []Product
 	if err := r.db.Where("business_id = ?", businessID).Order("created_at desc").Find(&products).Error; err != nil {
+		return nil, err
+	}
+	refs := make([]*Product, len(products))
+	for i := range products {
+		refs[i] = &products[i]
+	}
+	if err := r.enrichTax(refs, businessID); err != nil {
 		return nil, err
 	}
 	return products, nil

@@ -88,6 +88,11 @@ var routePermissions = map[string]Permission{
 	"POST /api/v1/suppliers/:id/restore":               SupplierManage,
 	"POST /api/v1/suppliers/:id/payments":              SupplierPayment,
 	"GET /api/v1/suppliers/:id/payments":               SupplierRead,
+	"GET /api/v1/tax-rates":                            FinanceRead,
+	"POST /api/v1/tax-rates":                           FinanceManage,
+	"PATCH /api/v1/tax-rates/:id":                      FinanceManage,
+	"DELETE /api/v1/tax-rates/:id":                     FinanceManage,
+	"GET /api/v1/reports/tax-summary":                  ReportRead,
 }
 
 // ForRoute returns the permission required by a matched route.

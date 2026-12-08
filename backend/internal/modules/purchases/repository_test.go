@@ -532,7 +532,7 @@ func TestRepositoryUpdateDraftReplacesItemsAndTotals(t *testing.T) {
 		{ProductID: fixture.productB, Quantity: 1, UnitCost: 400, Subtotal: 400},
 	}
 
-	updated, err := NewRepository(db).Update(fixture.purchase.ID, businessID, newSupplier.ID, 100, "updated note", &expectedAt, items)
+	updated, err := NewRepository(db).Update(fixture.purchase.ID, businessID, newSupplier.ID, 100, "updated note", &expectedAt, false, 0, 0, 0, items)
 	if err != nil {
 		t.Fatalf("update purchase: %v", err)
 	}
@@ -594,7 +594,7 @@ func TestRepositoryUpdateRejectsPartiallyReceivedPurchase(t *testing.T) {
 	}
 
 	items := []PurchaseLineItem{{ProductID: fixture.productA, Quantity: 5, UnitCost: 100, Subtotal: 500}}
-	_, err := NewRepository(db).Update(fixture.purchase.ID, businessID, fixture.supplierID, 0, "", nil, items)
+	_, err := NewRepository(db).Update(fixture.purchase.ID, businessID, fixture.supplierID, 0, "", nil, false, 0, 0, 0, items)
 	if !errors.Is(err, ErrPurchasePartiallyReceived) {
 		t.Fatalf("error = %v, want %v", err, ErrPurchasePartiallyReceived)
 	}

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/products"
+	"github.com/businessos/backend/internal/shared/tax"
 	"github.com/google/uuid"
 )
 
@@ -35,7 +37,7 @@ var (
 )
 
 type ProductLookup interface {
-	GetPricing(businessID, productID uuid.UUID) (name string, price, costPrice int64, err error)
+	GetPricing(businessID, productID uuid.UUID) (products.Pricing, error)
 }
 
 type SaleItemInput struct {
@@ -187,27 +189,39 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 	}
 
 	lineItems := make([]SaleLineItem, 0, len(input.Items))
-	var total int64
+	var total, taxTotal int64
 
 	for _, item := range input.Items {
 		if item.Quantity <= 0 {
 			return nil, ErrInvalidSaleItem
 		}
-		name, price, costPrice, err := s.products.GetPricing(input.BusinessID, item.ProductID)
+		pricing, err := s.products.GetPricing(input.BusinessID, item.ProductID)
 		if err != nil {
 			return nil, ErrProductNotFound
 		}
-
-		subtotal := price * item.Quantity
-		total += subtotal
+		net, taxAmount, gross, err := tax.Line(pricing.Price, item.Quantity, pricing.TaxRateBps, pricing.PriceIncludesTax)
+		if err != nil {
+			return nil, ErrInvalidSaleItem
+		}
+		if gross > (1<<63-1)-total || taxAmount > (1<<63-1)-taxTotal {
+			return nil, ErrInvalidSaleItem
+		}
+		total += gross
+		taxTotal += taxAmount
 
 		lineItems = append(lineItems, SaleLineItem{
-			ProductID:   item.ProductID,
-			ProductName: name,
-			Quantity:    item.Quantity,
-			UnitPrice:   price,
-			UnitCost:    costPrice,
-			Subtotal:    subtotal,
+			ProductID:    item.ProductID,
+			ProductName:  pricing.Name,
+			Quantity:     item.Quantity,
+			UnitPrice:    pricing.Price,
+			UnitCost:     pricing.CostPrice,
+			Subtotal:     gross,
+			TaxRateID:    pricing.TaxRateID,
+			TaxName:      pricing.TaxName,
+			TaxRateBps:   pricing.TaxRateBps,
+			TaxInclusive: pricing.PriceIncludesTax,
+			NetAmount:    net,
+			TaxAmount:    taxAmount,
 		})
 	}
 
@@ -215,6 +229,7 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 		return nil, ErrInvalidDiscount
 	}
 	sale.TotalAmount = total - input.Discount
+	sale.TaxAmount = taxTotal
 
 	if err := s.repo.CreateSale(sale, lineItems, s.inventory, s.customers); err != nil {
 		if errors.Is(err, ErrInsufficientStock) {

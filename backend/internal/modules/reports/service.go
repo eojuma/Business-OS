@@ -1,10 +1,13 @@
 package reports
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+var ErrInvalidDateRange = errors.New("from date must not be after to date")
 
 const defaultReportDays = 30
 
@@ -14,8 +17,15 @@ type DailySalesReportInput struct {
 	To         *time.Time // nil = default to now
 }
 
+type TaxSummaryReportInput struct {
+	BusinessID uuid.UUID
+	From       *time.Time
+	To         *time.Time
+}
+
 type Service interface {
 	DailySalesReport(input DailySalesReportInput) ([]DailySalesSummary, error)
+	TaxSummaryReport(input TaxSummaryReportInput) (*TaxSummary, error)
 }
 
 type service struct {
@@ -41,4 +51,21 @@ func (s *service) DailySalesReport(input DailySalesReportInput) ([]DailySalesSum
 	}
 
 	return s.repo.DailySalesSummaries(input.BusinessID, from, to)
+}
+
+// TaxSummaryReport returns output, input and withholding tax totals for the
+// selected period, defaulting to the last 30 days.
+func (s *service) TaxSummaryReport(input TaxSummaryReportInput) (*TaxSummary, error) {
+	to := time.Now()
+	if input.To != nil {
+		to = *input.To
+	}
+	from := to.AddDate(0, 0, -defaultReportDays)
+	if input.From != nil {
+		from = *input.From
+	}
+	if from.After(to) {
+		return nil, ErrInvalidDateRange
+	}
+	return s.repo.TaxSummary(input.BusinessID, from, to)
 }

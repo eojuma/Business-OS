@@ -14,6 +14,20 @@ export type InvoicePayment = {
   paid_at: string;
 };
 
+export type InvoiceLineItem = {
+  id: string;
+  product_id: string;
+  product_name?: string;
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+  net_amount: number;
+  tax_amount: number;
+  tax_name?: string;
+  tax_rate_bps: number;
+  tax_inclusive: boolean;
+};
+
 export type Invoice = {
   id: string;
   sale_id: string;
@@ -25,11 +39,13 @@ export type Invoice = {
   due_date: string;
   subtotal: number;
   discount: number;
+  tax_amount: number;
   total_amount: number;
   amount_paid: number;
   remaining_balance: number;
   is_overdue: boolean;
   payments?: InvoicePayment[];
+  line_items?: InvoiceLineItem[];
 };
 
 export const INVOICE_STATUS_LABELS: Record<InvoiceStatus, string> = {

@@ -19,17 +19,23 @@ func NewHandler(service Service) *Handler {
 }
 
 type createRequest struct {
-	Name            string  `json:"name" binding:"required"`
-	Category        string  `json:"category"`
-	Unit            string  `json:"unit" binding:"required"`
-	Price           int64   `json:"price" binding:"required"` // cents
-	SKU             string  `json:"sku"`
-	SupplierID      *string `json:"supplier_id"`
-	ReorderPoint    *int64  `json:"reorder_point"`
-	ReorderQuantity *int64  `json:"reorder_quantity"`
+	Name             string  `json:"name" binding:"required"`
+	Category         string  `json:"category"`
+	Unit             string  `json:"unit" binding:"required"`
+	Price            int64   `json:"price" binding:"required"` // cents
+	SKU              string  `json:"sku"`
+	SupplierID       *string `json:"supplier_id"`
+	ReorderPoint     *int64  `json:"reorder_point"`
+	ReorderQuantity  *int64  `json:"reorder_quantity"`
+	TaxRateID        *string `json:"tax_rate_id"`
+	PriceIncludesTax bool    `json:"price_includes_tax"`
 }
 
 func parseSupplierID(raw *string) (*uuid.UUID, error) {
+	return parseOptionalUUID(raw)
+}
+
+func parseOptionalUUID(raw *string) (*uuid.UUID, error) {
 	if raw == nil || *raw == "" {
 		return nil, nil
 	}
@@ -58,20 +64,27 @@ func (h *Handler) Create(c *gin.Context) {
 		response.Error(c, http.StatusBadRequest, "invalid supplier_id")
 		return
 	}
+	taxRateID, err := parseOptionalUUID(req.TaxRateID)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid tax_rate_id")
+		return
+	}
 
 	p, err := h.service.Create(CreateInput{
-		BusinessID:      businessID,
-		Name:            req.Name,
-		Category:        req.Category,
-		Unit:            req.Unit,
-		Price:           req.Price,
-		SKU:             req.SKU,
-		SupplierID:      supplierID,
-		ReorderPoint:    req.ReorderPoint,
-		ReorderQuantity: req.ReorderQuantity,
+		BusinessID:       businessID,
+		Name:             req.Name,
+		Category:         req.Category,
+		Unit:             req.Unit,
+		Price:            req.Price,
+		SKU:              req.SKU,
+		SupplierID:       supplierID,
+		ReorderPoint:     req.ReorderPoint,
+		ReorderQuantity:  req.ReorderQuantity,
+		TaxRateID:        taxRateID,
+		PriceIncludesTax: req.PriceIncludesTax,
 	})
 	if err != nil {
-		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) {
+		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) || errors.Is(err, ErrTaxRateNotFound) {
 			response.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -125,14 +138,16 @@ func (h *Handler) Get(c *gin.Context) {
 }
 
 type updateRequest struct {
-	Name            *string `json:"name"`
-	Category        *string `json:"category"`
-	Unit            *string `json:"unit"`
-	Price           *int64  `json:"price"`
-	SKU             *string `json:"sku"`
-	SupplierID      *string `json:"supplier_id"`
-	ReorderPoint    *int64  `json:"reorder_point"`
-	ReorderQuantity *int64  `json:"reorder_quantity"`
+	Name             *string `json:"name"`
+	Category         *string `json:"category"`
+	Unit             *string `json:"unit"`
+	Price            *int64  `json:"price"`
+	SKU              *string `json:"sku"`
+	SupplierID       *string `json:"supplier_id"`
+	ReorderPoint     *int64  `json:"reorder_point"`
+	ReorderQuantity  *int64  `json:"reorder_quantity"`
+	TaxRateID        *string `json:"tax_rate_id"`
+	PriceIncludesTax *bool   `json:"price_includes_tax"`
 }
 
 func (h *Handler) Update(c *gin.Context) {
@@ -159,23 +174,32 @@ func (h *Handler) Update(c *gin.Context) {
 		response.Error(c, http.StatusBadRequest, "invalid supplier_id")
 		return
 	}
+	taxRateID, err := parseOptionalUUID(req.TaxRateID)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, "invalid tax_rate_id")
+		return
+	}
+	clearTaxRate := req.TaxRateID != nil && *req.TaxRateID == ""
 
 	p, err := h.service.Update(id, businessID, UpdateInput{
-		Name:            req.Name,
-		Category:        req.Category,
-		Unit:            req.Unit,
-		Price:           req.Price,
-		SKU:             req.SKU,
-		SupplierID:      supplierID,
-		ReorderPoint:    req.ReorderPoint,
-		ReorderQuantity: req.ReorderQuantity,
+		Name:             req.Name,
+		Category:         req.Category,
+		Unit:             req.Unit,
+		Price:            req.Price,
+		SKU:              req.SKU,
+		SupplierID:       supplierID,
+		ReorderPoint:     req.ReorderPoint,
+		ReorderQuantity:  req.ReorderQuantity,
+		TaxRateID:        taxRateID,
+		PriceIncludesTax: req.PriceIncludesTax,
+		ClearTaxRate:     clearTaxRate,
 	})
 	if err != nil {
 		if errors.Is(err, ErrProductNotFound) {
 			response.Error(c, http.StatusNotFound, err.Error())
 			return
 		}
-		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) {
+		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) || errors.Is(err, ErrTaxRateNotFound) {
 			response.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}

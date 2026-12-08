@@ -5,6 +5,7 @@ import { UserPlus, Users, Link2, Unlink } from "lucide-react";
 import { api } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { GoogleSignIn } from "@/components/google-signin";
+import { TaxRatesPanel } from "@/components/tax-rates-panel";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { ROLES, ROLE_LABELS, roleLabel } from "@/lib/permissions";
@@ -24,6 +25,7 @@ export default function SettingsPage() {
   const { can } = usePermissions();
   const canReadTeam = can(PERMISSIONS.teamRead);
   const canManageTeam = can(PERMISSIONS.teamManage);
+  const canManageFinance = can(PERMISSIONS.financeManage);
   const [users, setUsers] = useState<User[]>([]);
   const [me, setMe] = useState<User | null>(null);
   const [name, setName] = useState("");
@@ -187,6 +189,8 @@ export default function SettingsPage() {
           </div>
         </div>
       </section>
+
+      {canManageFinance && <TaxRatesPanel />}
 
       {canReadTeam && <section className="grid gap-6 xl:grid-cols-[.8fr_1.2fr]">
         {canManageTeam && <form onSubmit={add} className="panel space-y-4 p-5">

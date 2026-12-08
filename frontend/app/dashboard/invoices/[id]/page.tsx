@@ -16,6 +16,7 @@ import {
   shouldKeepPollingInvoicePayment,
   type Invoice,
 } from "@/lib/invoices";
+import { formatTaxRate } from "@/lib/tax";
 
 /** Extracts the API error message with a safe fallback. */
 function errorMessage(error: unknown, fallback: string): string {
@@ -261,11 +262,47 @@ export default function InvoiceDetailPage() {
             </div>
           </div>
 
+          {(invoice.line_items || []).length > 0 && (
+            <div className="overflow-x-auto border-t border-border-subtle py-4">
+              <table className="w-full text-left text-sm">
+                <thead className="text-xs uppercase text-muted">
+                  <tr>
+                    <th className="py-2">Item</th>
+                    <th className="py-2 text-right">Qty</th>
+                    <th className="py-2 text-right">Unit</th>
+                    <th className="py-2 text-right">Tax</th>
+                    <th className="py-2 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(invoice.line_items || []).map((item) => (
+                    <tr key={item.id} className="border-t border-border-subtle">
+                      <td className="py-2 pr-3">{item.product_name || "Item"}</td>
+                      <td className="py-2 text-right">{item.quantity}</td>
+                      <td className="py-2 text-right">{formatMoney(item.unit_price)}</td>
+                      <td className="py-2 text-right text-xs text-muted">
+                        {item.tax_amount > 0
+                          ? `${item.tax_name || "VAT"} ${formatTaxRate(item.tax_rate_bps)}`
+                          : "—"}
+                      </td>
+                      <td className="py-2 text-right font-semibold">{formatMoney(item.subtotal)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           <dl className="space-y-2 border-t border-border-subtle pt-4 text-sm">
             <div className="flex justify-between">
               <dt className="text-muted">Subtotal</dt>
               <dd>{formatMoney(invoice.subtotal)}</dd>
             </div>
+            {invoice.tax_amount > 0 && (
+              <div className="flex justify-between">
+                <dt className="text-muted">VAT included</dt>
+                <dd>{formatMoney(invoice.tax_amount)}</dd>
+              </div>
+            )}
             <div className="flex justify-between">
               <dt className="text-muted">Discount</dt>
               <dd>-{formatMoney(invoice.discount)}</dd>

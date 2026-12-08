@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/businessos/backend/internal/modules/invoices"
+	"github.com/businessos/backend/internal/shared/tax"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -104,6 +105,7 @@ func (r *repository) insertSaleTx(tx *gorm.DB, sale *Sale, lineItems []SaleLineI
 			DueDate:    dueDate,
 			Subtotal:   sale.TotalAmount + sale.Discount,
 			Discount:   sale.Discount,
+			TaxAmount:  sale.TaxAmount,
 			Total:      sale.TotalAmount,
 		})
 		if err != nil {
@@ -156,11 +158,17 @@ func (r *repository) ConvertQuotation(quotationID, businessID uuid.UUID, target 
 		childLines := make([]SaleLineItem, len(lines))
 		for i, line := range lines {
 			childLines[i] = SaleLineItem{
-				ProductID: line.ProductID,
-				Quantity:  line.Quantity,
-				UnitPrice: line.UnitPrice,
-				UnitCost:  line.UnitCost,
-				Subtotal:  line.Subtotal,
+				ProductID:    line.ProductID,
+				Quantity:     line.Quantity,
+				UnitPrice:    line.UnitPrice,
+				UnitCost:     line.UnitCost,
+				Subtotal:     line.Subtotal,
+				TaxRateID:    line.TaxRateID,
+				TaxName:      line.TaxName,
+				TaxRateBps:   line.TaxRateBps,
+				TaxInclusive: line.TaxInclusive,
+				NetAmount:    line.NetAmount,
+				TaxAmount:    line.TaxAmount,
 			}
 		}
 
@@ -171,6 +179,7 @@ func (r *repository) ConvertQuotation(quotationID, businessID uuid.UUID, target 
 			Discount:            quotation.Discount,
 			Note:                quotation.Note,
 			TotalAmount:         quotation.TotalAmount,
+			TaxAmount:           quotation.TaxAmount,
 			CreatedAt:           now,
 			InvoiceDueDate:      dueDate,
 			SourceQuotationID:   &quotation.ID,
@@ -447,7 +456,7 @@ func (r *repository) CreateReturn(ret *Return, inputs []ReturnLineInput, invento
 		}
 
 		saleSubtotal := sale.TotalAmount + sale.Discount
-		var refundAmount, costAmount int64
+		var refundAmount, costAmount, taxAmount int64
 		items := make([]ReturnItem, 0, len(inputs))
 		changed := make(map[uuid.UUID]bool)
 
@@ -462,8 +471,18 @@ func (r *repository) CreateReturn(ret *Return, inputs []ReturnLineInput, invento
 
 			gross := line.UnitPrice * input.Quantity
 			net := proratedRefundAmount(sale.Discount, saleSubtotal, gross)
+			previousTax, err := tax.Prorate(line.TaxAmount, line.ReturnedQty, line.Quantity)
+			if err != nil {
+				return err
+			}
+			nextTax, err := tax.Prorate(line.TaxAmount, line.ReturnedQty+input.Quantity, line.Quantity)
+			if err != nil {
+				return err
+			}
+			reversedTax := nextTax - previousTax
 
 			refundAmount += net
+			taxAmount += reversedTax
 			costAmount += line.UnitCost * input.Quantity
 			line.ReturnedQty += input.Quantity
 			changed[line.ID] = true
@@ -476,6 +495,11 @@ func (r *repository) CreateReturn(ret *Return, inputs []ReturnLineInput, invento
 				UnitCost:       line.UnitCost,
 				Subtotal:       gross,
 				NetAmount:      net,
+				TaxRateID:      line.TaxRateID,
+				TaxName:        line.TaxName,
+				TaxRateBps:     line.TaxRateBps,
+				TaxInclusive:   line.TaxInclusive,
+				TaxAmount:      reversedTax,
 			})
 		}
 
@@ -485,6 +509,7 @@ func (r *repository) CreateReturn(ret *Return, inputs []ReturnLineInput, invento
 
 		ret.Status = "completed"
 		ret.RefundAmount = refundAmount
+		ret.TaxAmount = taxAmount
 		ret.CostAmount = costAmount
 		if err := tx.Create(ret).Error; err != nil {
 			return err

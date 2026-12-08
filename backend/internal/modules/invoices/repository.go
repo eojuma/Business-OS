@@ -23,6 +23,7 @@ type CreateForSaleInput struct {
 	DueDate    time.Time
 	Subtotal   int64
 	Discount   int64
+	TaxAmount  int64
 	Total      int64
 }
 
@@ -86,6 +87,7 @@ func CreateForSaleTx(tx *gorm.DB, input CreateForSaleInput) (*Invoice, error) {
 		DueDate:       input.DueDate,
 		Subtotal:      input.Subtotal,
 		Discount:      input.Discount,
+		TaxAmount:     input.TaxAmount,
 		TotalAmount:   input.Total,
 		AmountPaid:    amountPaid,
 	}
@@ -143,6 +145,18 @@ func (r *repository) FindByID(id, businessID uuid.UUID) (*Invoice, error) {
 	if err != nil {
 		return nil, err
 	}
+	var lines []InvoiceLineItem
+	if err := r.db.Table("sale_line_items li").
+		Select(`li.id, li.product_id, COALESCE(p.name, '') AS product_name,
+			li.quantity, li.unit_price, li.subtotal, li.tax_rate_id, li.tax_name,
+			li.tax_rate_bps, li.tax_inclusive, li.net_amount, li.tax_amount`).
+		Joins("LEFT JOIN products p ON p.id = li.product_id").
+		Where("li.sale_id = ?", invoice.SaleID).
+		Order("li.created_at asc, li.id asc").
+		Scan(&lines).Error; err != nil {
+		return nil, err
+	}
+	invoice.LineItems = lines
 	invoice.Compute(time.Now())
 	return &invoice, nil
 }

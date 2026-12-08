@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/businessos/backend/internal/shared/tax"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -42,6 +43,9 @@ type reorderCandidate struct {
 	ReorderQuantity int64
 	Threshold       int64
 	CostPrice       int64
+	TaxRateID       *uuid.UUID
+	TaxName         string
+	TaxRateBps      int64
 }
 
 type reorderSnapshotLine struct {
@@ -68,12 +72,26 @@ func (g *ReorderGenerator) Run() (int, error) {
 		       COALESCE(p.reorder_point, sl.low_stock_threshold, ?) AS reorder_point,
 		       COALESCE(p.reorder_quantity, sl.low_stock_threshold, ?) AS reorder_quantity,
 		       COALESCE(sl.low_stock_threshold, ?) AS threshold,
-		       p.cost_price
+		       p.cost_price,
+		       p.tax_rate_id,
+		       COALESCE(tr.name, dtr.name, '') AS tax_name,
+		       COALESCE(tr.rate_bps, dtr.rate_bps, 0) AS tax_rate_bps
 		FROM products p
 		JOIN suppliers sup
 		  ON sup.id = p.supplier_id
 		 AND sup.business_id = p.business_id
 		 AND sup.deleted_at IS NULL
+		LEFT JOIN tax_rates tr
+		  ON tr.id = p.tax_rate_id
+		LEFT JOIN LATERAL (
+		    SELECT name, rate_bps
+		    FROM tax_rates
+		    WHERE business_id = p.business_id
+		      AND kind = 'vat'
+		      AND is_default
+		      AND active
+		    LIMIT 1
+		) dtr ON TRUE
 		LEFT JOIN stock_levels sl
 		  ON sl.product_id = p.id
 		 AND sl.business_id = p.business_id
@@ -106,15 +124,29 @@ func (g *ReorderGenerator) Run() (int, error) {
 
 			items := make([]PurchaseLineItem, 0, len(candidates))
 			snapshot := make([]reorderSnapshotLine, 0, len(candidates))
+			var taxTotal int64
 			for _, candidate := range candidates {
 				orderQty := candidate.ReorderQuantity
 				if orderQty <= 0 {
 					orderQty = 1
 				}
+				net, taxAmount, gross, calcErr := tax.Line(candidate.CostPrice, orderQty, candidate.TaxRateBps, false)
+				if calcErr != nil {
+					log.Printf("reorder: skipping product %s: %v", candidate.ProductID, calcErr)
+					continue
+				}
+				taxTotal += taxAmount
 				items = append(items, PurchaseLineItem{
-					ProductID: candidate.ProductID,
-					Quantity:  orderQty,
-					UnitCost:  candidate.CostPrice,
+					ProductID:   candidate.ProductID,
+					Quantity:    orderQty,
+					UnitCost:    candidate.CostPrice,
+					NetUnitCost: candidate.CostPrice,
+					Subtotal:    gross,
+					TaxRateID:   candidate.TaxRateID,
+					TaxName:     candidate.TaxName,
+					TaxRateBps:  candidate.TaxRateBps,
+					NetAmount:   net,
+					TaxAmount:   taxAmount,
 				})
 				snapshot = append(snapshot, reorderSnapshotLine{
 					ProductID:       candidate.ProductID,
@@ -127,12 +159,30 @@ func (g *ReorderGenerator) Run() (int, error) {
 				})
 			}
 
+			if len(items) == 0 {
+				continue
+			}
 			raw, err := json.Marshal(snapshot)
 			if err != nil {
 				return created, err
 			}
 
-			purchase, err := g.repo.CreateReorderDraft(businessID, supplierID, items, raw)
+			withholdingRate, err := g.repo.DefaultWithholdingRate(businessID)
+			if err != nil {
+				log.Printf("reorder: skipping supplier %s: %v", supplierID, err)
+				continue
+			}
+			var withholdingTax int64
+			if withholdingRate > 0 {
+				totalNet := int64(0)
+				for _, item := range items {
+					totalNet += item.NetAmount
+				}
+				if _, amount, _, calcErr := tax.Line(totalNet, 1, withholdingRate, false); calcErr == nil {
+					withholdingTax = amount
+				}
+			}
+			purchase, err := g.repo.CreateReorderDraft(businessID, supplierID, items, raw, taxTotal, withholdingRate, withholdingTax)
 			if err != nil {
 				// One bad supplier must not abort the whole sweep.
 				log.Printf("reorder: skipping supplier %s: %v", supplierID, err)

@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/products"
 	"github.com/google/uuid"
 )
+
+const testProductName = "Cement"
 
 type fakeSaleRepository struct {
 	created         *Sale
@@ -66,11 +69,61 @@ func (r *fakeSaleRepository) GetReturn(_, _ uuid.UUID) (*Return, error) {
 }
 
 type fakeProductLookup struct {
-	names map[uuid.UUID]string
+	names  map[uuid.UUID]string
+	prices map[uuid.UUID]products.Pricing
 }
 
-func (f fakeProductLookup) GetPricing(_, productID uuid.UUID) (string, int64, int64, error) {
-	return f.names[productID], 1000, 500, nil
+func (f fakeProductLookup) GetPricing(_, productID uuid.UUID) (products.Pricing, error) {
+	if pricing, ok := f.prices[productID]; ok {
+		return pricing, nil
+	}
+	return products.Pricing{Name: f.names[productID], Price: 1000, CostPrice: 500}, nil
+}
+
+func TestCreateSaleSnapshotsExclusiveTax(t *testing.T) {
+	productID := uuid.New()
+	repo := &fakeSaleRepository{}
+	service := NewService(repo, nil, fakeProductLookup{prices: map[uuid.UUID]products.Pricing{
+		productID: {Name: testProductName, Price: 1000, CostPrice: 600, TaxName: "VAT 16%", TaxRateBps: 1600},
+	}}, nil, nil, nil)
+
+	sale, err := service.CreateSale(CreateSaleInput{
+		BusinessID: uuid.New(),
+		Items:      []SaleItemInput{{ProductID: productID, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("CreateSale failed: %v", err)
+	}
+	if sale.TotalAmount != 1160 || sale.TaxAmount != 160 {
+		t.Fatalf("sale total/tax = %d/%d, want 1160/160", sale.TotalAmount, sale.TaxAmount)
+	}
+	line := sale.LineItems[0]
+	if line.Subtotal != 1160 || line.NetAmount != 1000 || line.TaxAmount != 160 {
+		t.Fatalf("line = %+v", line)
+	}
+}
+
+func TestCreateSaleSnapshotsInclusiveTax(t *testing.T) {
+	productID := uuid.New()
+	repo := &fakeSaleRepository{}
+	service := NewService(repo, nil, fakeProductLookup{prices: map[uuid.UUID]products.Pricing{
+		productID: {Name: testProductName, Price: 1160, CostPrice: 600, TaxName: "VAT 16%", TaxRateBps: 1600, PriceIncludesTax: true},
+	}}, nil, nil, nil)
+
+	sale, err := service.CreateSale(CreateSaleInput{
+		BusinessID: uuid.New(),
+		Items:      []SaleItemInput{{ProductID: productID, Quantity: 1}},
+	})
+	if err != nil {
+		t.Fatalf("CreateSale failed: %v", err)
+	}
+	if sale.TotalAmount != 1160 || sale.TaxAmount != 160 {
+		t.Fatalf("sale total/tax = %d/%d, want 1160/160", sale.TotalAmount, sale.TaxAmount)
+	}
+	line := sale.LineItems[0]
+	if line.Subtotal != 1160 || line.NetAmount != 1000 || line.TaxAmount != 160 || !line.TaxInclusive {
+		t.Fatalf("line = %+v", line)
+	}
 }
 
 func TestCreateSaleIncludesProductNameAndQuantity(t *testing.T) {
@@ -78,7 +131,7 @@ func TestCreateSaleIncludesProductNameAndQuantity(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeSaleRepository{}
 	service := NewService(repo, nil, fakeProductLookup{
-		names: map[uuid.UUID]string{productID: "Cement"},
+		names: map[uuid.UUID]string{productID: testProductName},
 	}, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
@@ -92,7 +145,7 @@ func TestCreateSaleIncludesProductNameAndQuantity(t *testing.T) {
 		t.Fatalf("line items = %d, want 1", len(sale.LineItems))
 	}
 	item := sale.LineItems[0]
-	if item.ProductName != "Cement" {
+	if item.ProductName != testProductName {
 		t.Fatalf("product_name = %q, want Cement", item.ProductName)
 	}
 	if item.Quantity != 3 {
@@ -103,7 +156,7 @@ func TestCreateSaleIncludesProductNameAndQuantity(t *testing.T) {
 func TestCreateSaleQuotationDefaultsLifecycle(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeSaleRepository{}
-	service := NewService(repo, nil, fakeProductLookup{names: map[uuid.UUID]string{productID: "Cement"}}, nil, nil, nil)
+	service := NewService(repo, nil, fakeProductLookup{names: map[uuid.UUID]string{productID: testProductName}}, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
 		BusinessID: uuid.New(),

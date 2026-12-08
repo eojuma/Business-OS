@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/businessos/backend/internal/modules/business"
+	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/businessos/backend/internal/shared/database"
 	"github.com/businessos/backend/internal/shared/migrations"
 )
@@ -502,8 +503,13 @@ func TestRepositoryRestoreSupplierNotFound(t *testing.T) {
 func createTestPurchase(t *testing.T, db *gorm.DB, businessID, supplierID uuid.UUID) {
 	t.Helper()
 
+	locationID, err := locations.NewRepository(db).Resolve(businessID, nil)
+	if err != nil {
+		t.Fatalf("resolve location: %v", err)
+	}
 	purchase := map[string]interface{}{
 		"business_id":  businessID,
+		"location_id":  locationID,
 		"supplier_id":  supplierID,
 		"total_amount": 100,
 	}

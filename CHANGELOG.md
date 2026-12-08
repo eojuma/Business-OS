@@ -8,6 +8,10 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- Barcode and QR scanning for products, sales, purchases, receiving and
+  inventory movements, plus per-business barcode uniqueness and printable
+  product labels.
+
 - Tax handling for VAT and withholding: configurable business tax rates,
   per-product VAT selection and inclusive/exclusive pricing, tax snapshots on
   sales, returns, invoices and purchases, informational withholding on

@@ -2,6 +2,7 @@ package products
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -12,6 +13,8 @@ var (
 	ErrSupplierNotFound    = errors.New("preferred supplier not found")
 	ErrInvalidReorderSetup = errors.New("reorder point and quantity cannot be negative")
 	ErrTaxRateNotFound     = errors.New("tax rate not found")
+	ErrDuplicateBarcode    = errors.New("barcode already belongs to another product")
+	ErrBarcodeNotFound     = errors.New("barcode not found")
 )
 
 // SupplierValidator confirms a preferred supplier belongs to the business.
@@ -26,6 +29,7 @@ type CreateInput struct {
 	Unit             string
 	Price            int64 // cents
 	SKU              string
+	Barcode          string
 	SupplierID       *uuid.UUID
 	ReorderPoint     *int64
 	ReorderQuantity  *int64
@@ -39,6 +43,7 @@ type UpdateInput struct {
 	Unit             *string
 	Price            *int64
 	SKU              *string
+	Barcode          *string
 	SupplierID       *uuid.UUID
 	ReorderPoint     *int64
 	ReorderQuantity  *int64
@@ -53,6 +58,7 @@ type Service interface {
 	List(businessID uuid.UUID) ([]Product, error)
 	Update(id, businessID uuid.UUID, input UpdateInput) (*Product, error)
 	Delete(id, businessID uuid.UUID) error
+	LookupByBarcode(businessID uuid.UUID, code string) (*Product, error)
 }
 
 type service struct {
@@ -102,6 +108,26 @@ func (s *service) validateTaxRate(businessID uuid.UUID, taxRateID *uuid.UUID) er
 	return nil
 }
 
+// validateBarcode trims and enforces a unique nonempty barcode per business.
+func (s *service) validateBarcode(businessID uuid.UUID, barcode string, excludeID *uuid.UUID) (string, error) {
+	barcode = strings.TrimSpace(barcode)
+	if barcode == "" {
+		return "", nil
+	}
+	var exclude uuid.UUID
+	if excludeID != nil {
+		exclude = *excludeID
+	}
+	exists, err := s.repo.BarcodeExists(businessID, barcode, exclude)
+	if err != nil {
+		return "", err
+	}
+	if exists {
+		return "", ErrDuplicateBarcode
+	}
+	return barcode, nil
+}
+
 // Create creates a new product with the given input.
 func (s *service) Create(input CreateInput) (*Product, error) {
 	if input.Price < 0 {
@@ -113,6 +139,10 @@ func (s *service) Create(input CreateInput) (*Product, error) {
 	if err := s.validateTaxRate(input.BusinessID, input.TaxRateID); err != nil {
 		return nil, err
 	}
+	barcode, err := s.validateBarcode(input.BusinessID, input.Barcode, nil)
+	if err != nil {
+		return nil, err
+	}
 
 	p := &Product{
 		BusinessID:       input.BusinessID,
@@ -121,6 +151,7 @@ func (s *service) Create(input CreateInput) (*Product, error) {
 		Unit:             input.Unit,
 		Price:            input.Price,
 		SKU:              input.SKU,
+		Barcode:          barcode,
 		SupplierID:       input.SupplierID,
 		ReorderPoint:     input.ReorderPoint,
 		ReorderQuantity:  input.ReorderQuantity,
@@ -173,6 +204,13 @@ func (s *service) Update(id, businessID uuid.UUID, input UpdateInput) (*Product,
 	if input.SKU != nil {
 		p.SKU = *input.SKU
 	}
+	if input.Barcode != nil {
+		barcode, err := s.validateBarcode(businessID, *input.Barcode, &p.ID)
+		if err != nil {
+			return nil, err
+		}
+		p.Barcode = barcode
+	}
 	if err := s.validateReorderSetup(businessID, input.SupplierID, input.ReorderPoint, input.ReorderQuantity); err != nil {
 		return nil, err
 	}
@@ -211,4 +249,13 @@ func (s *service) Delete(id, businessID uuid.UUID) error {
 		return err
 	}
 	return nil
+}
+
+// LookupByBarcode resolves the exact barcode value used by a scanner.
+func (s *service) LookupByBarcode(businessID uuid.UUID, code string) (*Product, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, ErrBarcodeNotFound
+	}
+	return s.repo.FindByBarcode(businessID, code)
 }

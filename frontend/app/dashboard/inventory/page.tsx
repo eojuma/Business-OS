@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { BarcodeScanInput } from "@/components/barcode-scan-input";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 
@@ -121,6 +122,15 @@ export default function InventoryPage() {
         {formError && (
           <p className="text-sm text-danger sm:col-span-2">{formError}</p>
         )}
+        <div className="sm:col-span-2">
+          <BarcodeScanInput
+            onProduct={(product) => {
+              setProductId(product.id);
+              setFormError("");
+            }}
+            placeholder="Scan a product to select it"
+          />
+        </div>
         <select
           value={productId}
           onChange={(e) => setProductId(e.target.value)}

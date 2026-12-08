@@ -2,8 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { PageHeader } from "@/components/app-shell";
+import { ProductLabelDialog } from "@/components/product-label";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
+import { generatedBarcode } from "@/lib/scan";
 
 interface Product {
   id: string;
@@ -12,6 +15,7 @@ interface Product {
   unit: string;
   price: number; // cents
   sku?: string;
+  barcode?: string;
   tax_rate_id?: string | null;
   price_includes_tax: boolean;
   tax_name?: string;
@@ -44,6 +48,8 @@ export default function ProductsPage() {
   const [category, setCategory] = useState("");
   const [unit, setUnit] = useState("");
   const [priceInput, setPriceInput] = useState(""); // shillings, as typed
+  const [barcodeInput, setBarcodeInput] = useState("");
+  const [labelProduct, setLabelProduct] = useState<Product | null>(null);
   const [taxRateId, setTaxRateId] = useState("");
   const [priceIncludesTax, setPriceIncludesTax] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -71,6 +77,23 @@ export default function ProductsPage() {
     } finally {
       setSaving(false);
     }
+  }
+
+  /** Saves a barcode value or clears it. */
+  async function saveBarcode(id: string, barcode: string) {
+    try {
+      await api.patch(`/products/${id}`, { barcode });
+      await loadProducts();
+    } catch (err: any) {
+      setError(err.response?.data?.error || "Failed to update barcode");
+    }
+  }
+
+  /** Generates a unique-looking label value for a product. */
+  async function generateBarcodeFor(product: Product) {
+    const barcode = generatedBarcode();
+    await saveBarcode(product.id, barcode);
+    setLabelProduct({ ...product, barcode });
   }
 
   /** Updates a product's VAT rate or inclusive-pricing flag. */
@@ -130,6 +153,7 @@ export default function ProductsPage() {
         category,
         unit,
         price: priceCents,
+        barcode: barcodeInput.trim(),
         tax_rate_id: taxRateId || null,
         price_includes_tax: priceIncludesTax,
       });
@@ -138,6 +162,7 @@ export default function ProductsPage() {
       setCategory("");
       setUnit("");
       setPriceInput("");
+      setBarcodeInput("");
       setTaxRateId("");
       setPriceIncludesTax(false);
       await loadProducts();
@@ -150,7 +175,11 @@ export default function ProductsPage() {
 
   return (
     <main className="min-h-screen p-8">
-      <h1 className="mb-6 text-2xl font-semibold">Products</h1>
+      <PageHeader
+        eyebrow="Inventory"
+        title="Products"
+        description="Manage catalogue prices, tax rates and scannable product labels."
+      />
 
       {canManage && (
       <form
@@ -190,6 +219,13 @@ export default function ProductsPage() {
           onChange={(e) => setPriceInput(e.target.value)}
           className="rounded border border-border px-3 py-2"
           required
+        />
+        <input
+          type="text"
+          placeholder="Barcode / QR value (optional)"
+          value={barcodeInput}
+          onChange={(e) => setBarcodeInput(e.target.value)}
+          className="rounded border border-border px-3 py-2"
         />
         <select
           className="rounded border border-border px-3 py-2"
@@ -234,8 +270,10 @@ export default function ProductsPage() {
               <th className="py-2">Name</th>
               <th className="py-2">Category</th>
               <th className="py-2">Unit</th>
+              <th className="py-2">Barcode</th>
               <th className="py-2">Tax</th>
               <th className="py-2 text-right">Price</th>
+              <th className="py-2 text-right">Label</th>
               {canManage && <th className="py-2 text-right">Adjust</th>}
             </tr>
           </thead>
@@ -245,6 +283,29 @@ export default function ProductsPage() {
                 <td className="py-2">{p.name}</td>
                 <td className="py-2">{p.category || "—"}</td>
                 <td className="py-2">{p.unit}</td>
+                <td className="py-2">
+                  {canManage ? (
+                    <input
+                      key={p.barcode || "empty"}
+                      defaultValue={p.barcode || ""}
+                      placeholder="Scan or enter"
+                      className="w-36 rounded border border-border px-2 py-1 font-mono text-xs"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void saveBarcode(p.id, e.currentTarget.value);
+                        }
+                      }}
+                      onBlur={(e) => {
+                        if (e.currentTarget.value !== (p.barcode || "")) {
+                          void saveBarcode(p.id, e.currentTarget.value);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <span className="font-mono text-xs">{p.barcode || "—"}</span>
+                  )}
+                </td>
                 <td className="py-2 text-xs text-muted">
                   {canManage ? (
                     <div className="space-y-1">
@@ -277,6 +338,19 @@ export default function ProductsPage() {
                   )}
                 </td>
                 <td className="py-2 text-right">KSh {formatMoney(p.price)}</td>
+                <td className="py-2 text-right">
+                  <div className="flex justify-end gap-1">
+                    {canManage && (
+                      <button
+                        type="button"
+                        className="text-xs font-semibold text-brand-600"
+                        onClick={() => (p.barcode || p.sku ? setLabelProduct(p) : void generateBarcodeFor(p))}
+                      >
+                        {p.barcode || p.sku ? "Label" : "Generate"}
+                      </button>
+                    )}
+                  </div>
+                </td>
                 {canManage && <td className="py-2 text-right">
                   {editingId === p.id ? (
                     <span className="inline-flex items-center gap-2">
@@ -321,6 +395,7 @@ export default function ProductsPage() {
           </tbody>
         </table>
       )}
+      <ProductLabelDialog open={labelProduct !== null} product={labelProduct} onClose={() => setLabelProduct(null)} />
     </main>
   );
 }

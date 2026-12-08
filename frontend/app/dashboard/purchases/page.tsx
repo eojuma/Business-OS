@@ -11,12 +11,22 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { BarcodeScanInput } from "@/components/barcode-scan-input";
 import { PageHeader, formatMoney } from "@/components/app-shell";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
+import { addScannedPurchaseRow, incrementReceiveValue } from "@/lib/scan";
 import { computeTaxLine } from "@/lib/tax";
 
-type Product = { id: string; name: string; unit: string; tax_rate_bps: number; tax_name?: string };
+type Product = {
+  id: string;
+  name: string;
+  unit: string;
+  cost_price?: number;
+  barcode?: string;
+  tax_rate_bps: number;
+  tax_name?: string;
+};
 type Supplier = { id: string; name: string; deleted_at?: string | null };
 type LineItem = {
   id?: string;
@@ -776,6 +786,13 @@ export default function PurchasesPage() {
 
             <div className="space-y-2">
               <p className="text-sm font-semibold">Line items</p>
+              <BarcodeScanInput
+                onProduct={(product) => {
+                  setDialogError("");
+                  setFormRows((rows) => addScannedPurchaseRow(rows, product));
+                }}
+                placeholder="Scan a product to add a purchase line"
+              />
               {formRows.map((row, index) => (
                 <div key={index} className="grid gap-2 sm:grid-cols-[1fr_90px_120px_1fr_auto]">
                   <select className="field" value={row.product_id} onChange={(e) => updateRow(index, "product_id", e.target.value)} required>
@@ -859,6 +876,19 @@ export default function PurchasesPage() {
             )}
 
             <div className="space-y-2">
+              <BarcodeScanInput
+                autoFocus
+                onProduct={(product) => {
+                  const next = incrementReceiveValue(receiveValues, receiving.items, product.id);
+                  if (!next) {
+                    setDialogError(`${product.name} is not on this purchase order or is already fully received.`);
+                    return;
+                  }
+                  setDialogError("");
+                  setReceiveValues(next.values);
+                }}
+                placeholder="Scan received product to add one unit"
+              />
               {receiving.items.map((item, index) => {
                 const product = products.find((p) => p.id === item.product_id);
                 const outstanding = remaining(item);

@@ -36,6 +36,7 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	{
 		group.POST("", handler.Create)
 		group.GET("", handler.List)
+		group.GET("/lookup", handler.LookupByBarcode)
 		group.GET("/:id", handler.Get)
 		group.PATCH("/:id", handler.Update)
 		group.DELETE("/:id", handler.Delete)

@@ -51,6 +51,7 @@ var routePermissions = map[string]Permission{
 	"POST /api/v1/payments/review-queue/:id/reconcile": PaymentManage,
 	"POST /api/v1/products":                            ProductManage,
 	"GET /api/v1/products":                             ProductRead,
+	"GET /api/v1/products/lookup":                      ProductRead,
 	"GET /api/v1/products/:id":                         ProductRead,
 	"PATCH /api/v1/products/:id":                       ProductManage,
 	"DELETE /api/v1/products/:id":                      ProductDelete,

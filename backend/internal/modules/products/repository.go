@@ -16,6 +16,8 @@ type Repository interface {
 	Update(p *Product) error
 	Delete(id, businessID uuid.UUID) error
 	GetPricing(businessID, productID uuid.UUID) (Pricing, error)
+	FindByBarcode(businessID uuid.UUID, barcode string) (*Product, error)
+	BarcodeExists(businessID uuid.UUID, barcode string, excludeID uuid.UUID) (bool, error)
 	ValidateTaxRate(businessID, taxRateID uuid.UUID) (bool, error)
 	UpdateCostPriceTx(tx *gorm.DB, businessID, productID uuid.UUID, costPrice int64) error
 }
@@ -64,6 +66,34 @@ func (r *repository) GetPricing(businessID, productID uuid.UUID) (Pricing, error
 	pricing.TaxName = p.TaxName
 	pricing.TaxRateBps = p.TaxRateBps
 	return pricing, nil
+}
+
+func (r *repository) FindByBarcode(businessID uuid.UUID, barcode string) (*Product, error) {
+	var p Product
+	err := r.db.Where("business_id = ? AND barcode = ?", businessID, barcode).First(&p).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrBarcodeNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := r.enrichTax([]*Product{&p}, businessID); err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (r *repository) BarcodeExists(businessID uuid.UUID, barcode string, excludeID uuid.UUID) (bool, error) {
+	query := r.db.Model(&Product{}).
+		Where("business_id = ? AND barcode = ?", businessID, barcode)
+	if excludeID != uuid.Nil {
+		query = query.Where("id <> ?", excludeID)
+	}
+	var count int64
+	if err := query.Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (r *repository) ValidateTaxRate(businessID, taxRateID uuid.UUID) (bool, error) {

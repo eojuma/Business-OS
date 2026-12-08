@@ -8,6 +8,9 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- Branded PDF generation for invoices, delivery notes and stock reports, with a
+  shared PDF layout and business logo configuration.
+
 - Multi-location inventory: locations CRUD, stock levels and movements per
   location, atomic stock transfers, location-scoped sales/purchases/returns,
   location filters for reports, finance and analytics, and low-stock alerts per

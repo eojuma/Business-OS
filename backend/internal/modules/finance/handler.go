@@ -128,7 +128,16 @@ func (h *Handler) Summary(c *gin.Context) {
 	if !ok {
 		return
 	}
-	item, err := h.service.Summary(businessID, from, to)
+	var locationID *uuid.UUID
+	if raw := c.Query("location_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid location_id")
+			return
+		}
+		locationID = &id
+	}
+	item, err := h.service.Summary(businessID, from, to, locationID)
 	if errors.Is(err, ErrInvalidDateRange) {
 		response.Error(c, http.StatusBadRequest, err.Error())
 		return

@@ -32,6 +32,7 @@ type walkInRequest struct {
 
 type createSaleRequest struct {
 	CustomerID     *string           `json:"customer_id"`
+	LocationID     *string           `json:"location_id"`
 	WalkIn         *walkInRequest    `json:"walk_in"`
 	SaleType       string            `json:"sale_type"`
 	Discount       int64             `json:"discount"`
@@ -63,6 +64,16 @@ func (h *Handler) Create(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Error(c, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	var locationID *uuid.UUID
+	if req.LocationID != nil && *req.LocationID != "" {
+		parsed, err := uuid.Parse(*req.LocationID)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid location_id")
+			return
+		}
+		locationID = &parsed
 	}
 
 	var customerID *uuid.UUID
@@ -120,6 +131,7 @@ func (h *Handler) Create(c *gin.Context) {
 	sale, err := h.service.CreateSale(CreateSaleInput{
 		BusinessID:     businessID,
 		CustomerID:     customerID,
+		LocationID:     locationID,
 		WalkIn:         walkIn,
 		SaleType:       SaleType(req.SaleType),
 		Discount:       req.Discount,
@@ -180,6 +192,14 @@ func (h *Handler) List(c *gin.Context) {
 	filter := ListFilter{
 		SaleType: SaleType(c.Query("type")),
 		Status:   QuotationStatus(c.Query("status")),
+	}
+	if raw := c.Query("location_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid location_id")
+			return
+		}
+		filter.LocationID = &id
 	}
 
 	sales, err := h.service.List(businessID, filter)

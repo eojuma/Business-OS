@@ -21,7 +21,7 @@ import (
 
 type noopInventory struct{}
 
-func (noopInventory) RecordMovementTx(*gorm.DB, uuid.UUID, uuid.UUID, string, int64, string) error {
+func (noopInventory) RecordMovementTx(*gorm.DB, uuid.UUID, uuid.UUID, uuid.UUID, string, int64, string) error {
 	return nil
 }
 

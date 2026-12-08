@@ -60,10 +60,11 @@ func TestReorderGeneratorGroupsAndDeduplicates(t *testing.T) {
 	p2 := newProduct("Nails", supA.ID, i64Ptr(50), i64Ptr(20))
 	p3 := newProduct("Paint", supB.ID, nil, nil)
 
+	locationID := testLocationID(t, db, businessID)
 	levels := []inventory.StockLevel{
-		{BusinessID: businessID, ProductID: p1, Quantity: 10, LowStockThreshold: 200},
-		{BusinessID: businessID, ProductID: p2, Quantity: 5, LowStockThreshold: 100},
-		{BusinessID: businessID, ProductID: p3, Quantity: 0, LowStockThreshold: 30},
+		{BusinessID: businessID, LocationID: locationID, ProductID: p1, Quantity: 10, LowStockThreshold: 200},
+		{BusinessID: businessID, LocationID: locationID, ProductID: p2, Quantity: 5, LowStockThreshold: 100},
+		{BusinessID: businessID, LocationID: locationID, ProductID: p3, Quantity: 0, LowStockThreshold: 30},
 	}
 	for i := range levels {
 		if err := db.Create(&levels[i]).Error; err != nil {
@@ -156,8 +157,9 @@ func TestReorderGeneratorSkipsSupplierWithOpenDraft(t *testing.T) {
 			t.Fatalf("seed product: %v", err)
 		}
 	}
+	locationID := testLocationID(t, db, businessID)
 	for _, pid := range []uuid.UUID{pA.ID, pB.ID} {
-		if err := db.Create(&inventory.StockLevel{BusinessID: businessID, ProductID: pid, Quantity: 0, LowStockThreshold: 10}).Error; err != nil {
+		if err := db.Create(&inventory.StockLevel{BusinessID: businessID, LocationID: locationID, ProductID: pid, Quantity: 0, LowStockThreshold: 10}).Error; err != nil {
 			t.Fatalf("seed stock level: %v", err)
 		}
 	}

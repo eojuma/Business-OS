@@ -22,6 +22,7 @@ const (
 type Notification struct {
 	ID         uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	BusinessID uuid.UUID  `gorm:"type:uuid;index;not null" json:"business_id"`
+	LocationID *uuid.UUID `gorm:"type:uuid;index" json:"location_id,omitempty"`
 	UserID     *uuid.UUID `gorm:"type:uuid;index" json:"user_id,omitempty"`
 	Type       string     `gorm:"not null" json:"type"`
 	Severity   string     `gorm:"not null;default:info" json:"severity"`

@@ -13,6 +13,7 @@ import {
 import { api } from "@/lib/api";
 import { BarcodeScanInput } from "@/components/barcode-scan-input";
 import { PageHeader, formatMoney } from "@/components/app-shell";
+import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { addScannedPurchaseRow, incrementReceiveValue } from "@/lib/scan";
@@ -43,6 +44,7 @@ type Purchase = {
   id: string;
   po_number: string;
   supplier_id: string;
+  location_id: string;
   status: string;
   total_amount: number;
   tax_inclusive: boolean;
@@ -177,6 +179,7 @@ function useDialogFocus(open: boolean, onClose: () => void) {
 /** Purchase orders with role-gated create, receive, and delete actions. */
 export default function PurchasesPage() {
   const { can } = usePermissions();
+  const { selectedId } = useLocations();
   const canView = can(PERMISSIONS.purchasesRead);
   const canCreate = can(PERMISSIONS.purchasesCreate);
   const canReceive = can(PERMISSIONS.purchasesReceive);
@@ -228,6 +231,7 @@ export default function PurchasesPage() {
     setError("");
     try {
       const params: Record<string, string | number> = { page, limit };
+      if (selectedId) params.location_id = selectedId;
       if (statusFilter) params.status = statusFilter;
       if (supplierFilter) params.supplier_id = supplierFilter;
       if (dateFrom) {
@@ -252,7 +256,7 @@ export default function PurchasesPage() {
     } finally {
       if (requestId === latestRequest.current) setLoading(false);
     }
-  }, [page, limit, statusFilter, supplierFilter, dateFrom, dateTo]);
+  }, [page, limit, statusFilter, supplierFilter, dateFrom, dateTo, selectedId]);
 
   useEffect(() => {
     void loadPurchases();
@@ -356,6 +360,7 @@ export default function PurchasesPage() {
     setDialogError("");
     const body = {
       supplier_id: formSupplier,
+      location_id: editing?.location_id || selectedId || undefined,
       amount_paid: toCents(formPaid),
       note: formNote,
       expected_at: toCalendarDate(formExpected),

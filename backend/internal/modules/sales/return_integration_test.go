@@ -116,7 +116,7 @@ func TestReturnsNetAnalyticsAndFinance(t *testing.T) {
 	from := time.Now().Add(-time.Hour)
 	to := time.Now().Add(time.Hour)
 
-	before, err := analytics.NewRepository(db).Overview(businessID, from, to)
+	before, err := analytics.NewRepository(db).Overview(businessID, from, to, nil)
 	if err != nil {
 		t.Fatalf("overview before: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestReturnsNetAnalyticsAndFinance(t *testing.T) {
 		t.Fatalf("return: %v", err)
 	}
 
-	after, err := analytics.NewRepository(db).Overview(businessID, from, to)
+	after, err := analytics.NewRepository(db).Overview(businessID, from, to, nil)
 	if err != nil {
 		t.Fatalf("overview after: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestReturnsNetAnalyticsAndFinance(t *testing.T) {
 		t.Fatalf("net units = %d, want %d", after.UnitsSold, before.UnitsSold-1)
 	}
 
-	summary, err := finance.NewRepository(db).Summary(businessID, from, to)
+	summary, err := finance.NewRepository(db).Summary(businessID, from, to, nil)
 	if err != nil {
 		t.Fatalf("finance summary: %v", err)
 	}

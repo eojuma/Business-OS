@@ -22,13 +22,15 @@ func NewGenerator(db *gorm.DB) *Generator {
 }
 
 type lowStockRow struct {
-	BusinessID  uuid.UUID
-	ProductID   uuid.UUID
-	ProductName string
-	Unit        string
-	Quantity    int64
-	Threshold   int64
-	Recipient   string
+	BusinessID   uuid.UUID
+	LocationID   uuid.UUID
+	LocationName string
+	ProductID    uuid.UUID
+	ProductName  string
+	Unit         string
+	Quantity     int64
+	Threshold    int64
+	Recipient    string
 }
 
 type creditRow struct {
@@ -51,6 +53,8 @@ func (g *Generator) GenerateLowStock() (int, error) {
 	var rows []lowStockRow
 	err := g.db.Raw(`
 		SELECT sl.business_id,
+		       sl.location_id,
+		       l.name AS location_name,
 		       sl.product_id,
 		       p.name AS product_name,
 		       p.unit,
@@ -61,6 +65,7 @@ func (g *Generator) GenerateLowStock() (int, error) {
 		                 ORDER BY u.created_at ASC LIMIT 1), '') AS recipient
 		FROM stock_levels sl
 		JOIN products p ON p.id = sl.product_id
+		JOIN locations l ON l.id = sl.location_id
 		WHERE sl.quantity <= sl.low_stock_threshold
 	`).Scan(&rows).Error
 	if err != nil {
@@ -69,7 +74,8 @@ func (g *Generator) GenerateLowStock() (int, error) {
 
 	created := 0
 	for _, row := range rows {
-		exists, err := g.repo.ExistsUnread(row.BusinessID, TypeLowStock, row.ProductID)
+		locationID := row.LocationID
+		exists, err := g.repo.ExistsUnread(row.BusinessID, TypeLowStock, row.ProductID, &locationID)
 		if err != nil {
 			return created, err
 		}
@@ -89,9 +95,10 @@ func (g *Generator) GenerateLowStock() (int, error) {
 			Severity:   severity,
 			Recipient:  row.Recipient,
 			Title:      "Low stock: " + row.ProductName,
-			Message:    fmt.Sprintf("%s has %d %s remaining (threshold %d).", row.ProductName, row.Quantity, row.Unit, row.Threshold),
+			Message:    fmt.Sprintf("%s at %s has %d %s remaining (threshold %d).", row.ProductName, row.LocationName, row.Quantity, row.Unit, row.Threshold),
 			EntityID:   &entityID,
 			EntityName: row.ProductName,
+			LocationID: &locationID,
 		}
 		if err := g.repo.Create(n); err != nil {
 			return created, err
@@ -123,7 +130,7 @@ func (g *Generator) GenerateCreditAlerts() (int, error) {
 
 	created := 0
 	for _, row := range rows {
-		exists, err := g.repo.ExistsUnread(row.BusinessID, TypeCreditLimit, row.CustomerID)
+		exists, err := g.repo.ExistsUnread(row.BusinessID, TypeCreditLimit, row.CustomerID, nil)
 		if err != nil {
 			return created, err
 		}
@@ -160,10 +167,12 @@ func (g *Generator) GenerateCreditAlerts() (int, error) {
 // notifications page immediately instead of waiting for the next sweep.
 // When stock is replenished above the threshold, any stale unread low-stock
 // alert for that product is cleared.
-func (g *Generator) NotifyProductLowStock(businessID, productID uuid.UUID) error {
+func (g *Generator) NotifyProductLowStock(businessID, locationID, productID uuid.UUID) error {
 	var row lowStockRow
 	err := g.db.Raw(`
 		SELECT sl.business_id,
+		       sl.location_id,
+		       l.name AS location_name,
 		       sl.product_id,
 		       p.name AS product_name,
 		       p.unit,
@@ -174,8 +183,9 @@ func (g *Generator) NotifyProductLowStock(businessID, productID uuid.UUID) error
 		                 ORDER BY u.created_at ASC LIMIT 1), '') AS recipient
 		FROM stock_levels sl
 		JOIN products p ON p.id = sl.product_id
-		WHERE sl.business_id = ? AND sl.product_id = ?
-	`, businessID, productID).Scan(&row).Error
+		JOIN locations l ON l.id = sl.location_id
+		WHERE sl.business_id = ? AND sl.location_id = ? AND sl.product_id = ?
+	`, businessID, locationID, productID).Scan(&row).Error
 	if err != nil {
 		return err
 	}
@@ -184,10 +194,10 @@ func (g *Generator) NotifyProductLowStock(businessID, productID uuid.UUID) error
 	}
 
 	if row.Quantity > row.Threshold {
-		return g.repo.MarkReadByEntity(businessID, TypeLowStock, productID)
+		return g.repo.MarkReadByEntity(businessID, TypeLowStock, productID, &locationID)
 	}
 
-	exists, err := g.repo.ExistsUnread(businessID, TypeLowStock, productID)
+	exists, err := g.repo.ExistsUnread(businessID, TypeLowStock, productID, &locationID)
 	if err != nil {
 		return err
 	}
@@ -207,9 +217,10 @@ func (g *Generator) NotifyProductLowStock(businessID, productID uuid.UUID) error
 		Severity:   severity,
 		Recipient:  row.Recipient,
 		Title:      "Low stock: " + row.ProductName,
-		Message:    fmt.Sprintf("%s has %d %s remaining (threshold %d).", row.ProductName, row.Quantity, row.Unit, row.Threshold),
+		Message:    fmt.Sprintf("%s at %s has %d %s remaining (threshold %d).", row.ProductName, row.LocationName, row.Quantity, row.Unit, row.Threshold),
 		EntityID:   &entityID,
 		EntityName: row.ProductName,
+		LocationID: &locationID,
 	})
 }
 

@@ -34,6 +34,16 @@ vi.mock("@/components/theme-toggle", () => ({ ThemeToggle: () => null }));
 vi.mock("@/hooks/usePermissions", () => ({
   usePermissions: () => ({ role: "owner", loading: false, can: mocks.can }),
 }));
+vi.mock("@/hooks/useLocations", () => ({
+  useLocations: () => ({
+    locations: [{ id: "loc-1", name: "Main store", active: true, is_default: true }],
+    selectedId: "loc-1",
+    selected: { id: "loc-1", name: "Main store", active: true, is_default: true },
+    loading: false,
+    setSelectedId: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
 
 import { AppShell } from "@/components/app-shell";
 

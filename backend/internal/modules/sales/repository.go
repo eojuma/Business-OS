@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/businessos/backend/internal/modules/invoices"
+	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/businessos/backend/internal/shared/tax"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -13,7 +14,7 @@ import (
 )
 
 type InventoryMover interface {
-	RecordMovementTx(tx *gorm.DB, businessID, productID uuid.UUID, movementType string, quantity int64, note string) error
+	RecordMovementTx(tx *gorm.DB, businessID, locationID, productID uuid.UUID, movementType string, quantity int64, note string) error
 }
 
 type Repository interface {
@@ -49,6 +50,11 @@ func (r *repository) CreateSale(sale *Sale, lineItems []SaleLineItem, inventory 
 // insertSaleTx persists a sale and its side effects (stock, credit, invoice) in
 // the caller's transaction. Quotations move no stock and create no invoice.
 func (r *repository) insertSaleTx(tx *gorm.DB, sale *Sale, lineItems []SaleLineItem, inventory InventoryMover, customers CustomerCharger) error {
+	locationID, err := locations.ResolveTx(tx, sale.BusinessID, &sale.LocationID)
+	if err != nil {
+		return err
+	}
+	sale.LocationID = locationID
 	if err := tx.Create(sale).Error; err != nil {
 		return err
 	}
@@ -68,6 +74,7 @@ func (r *repository) insertSaleTx(tx *gorm.DB, sale *Sale, lineItems []SaleLineI
 		err := inventory.RecordMovementTx(
 			tx,
 			sale.BusinessID,
+			sale.LocationID,
 			lineItems[i].ProductID,
 			"sale",
 			lineItems[i].Quantity,
@@ -175,6 +182,7 @@ func (r *repository) ConvertQuotation(quotationID, businessID uuid.UUID, target 
 		child = &Sale{
 			BusinessID:          quotation.BusinessID,
 			CustomerID:          quotation.CustomerID,
+			LocationID:          quotation.LocationID,
 			SaleType:            target,
 			Discount:            quotation.Discount,
 			Note:                quotation.Note,
@@ -304,6 +312,9 @@ func (r *repository) List(businessID uuid.UUID, filter ListFilter) ([]Sale, erro
 	query := r.db.Preload("LineItems").Where("business_id = ?", businessID)
 	if filter.SaleType != "" {
 		query = query.Where("sale_type = ?", filter.SaleType)
+	}
+	if filter.LocationID != nil {
+		query = query.Where("location_id = ?", *filter.LocationID)
 	}
 	if filter.Status != "" {
 		now := time.Now()
@@ -508,6 +519,7 @@ func (r *repository) CreateReturn(ret *Return, inputs []ReturnLineInput, invento
 		}
 
 		ret.Status = "completed"
+		ret.LocationID = sale.LocationID
 		ret.RefundAmount = refundAmount
 		ret.TaxAmount = taxAmount
 		ret.CostAmount = costAmount
@@ -524,7 +536,7 @@ func (r *repository) CreateReturn(ret *Return, inputs []ReturnLineInput, invento
 
 		if ret.Restock {
 			for _, item := range items {
-				if err := inventory.RecordMovementTx(tx, ret.BusinessID, item.ProductID, "return", item.Quantity, "return "+ret.ID.String()); err != nil {
+				if err := inventory.RecordMovementTx(tx, ret.BusinessID, sale.LocationID, item.ProductID, "return", item.Quantity, "return "+ret.ID.String()); err != nil {
 					return err
 				}
 			}

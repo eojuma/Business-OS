@@ -1,7 +1,6 @@
 package assistant
 
 import (
-	"errors"
 	"log"
 	"time"
 
@@ -74,7 +73,7 @@ type analyticsAdapter struct {
 }
 
 func (a *analyticsAdapter) Overview(businessID uuid.UUID, from, to time.Time) (*OverviewInfo, error) {
-	o, err := a.svc.Overview(businessID, from, to)
+	o, err := a.svc.Overview(businessID, from, to, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +88,7 @@ func (a *analyticsAdapter) Overview(businessID uuid.UUID, from, to time.Time) (*
 }
 
 func (a *analyticsAdapter) TopProducts(businessID uuid.UUID, from, to time.Time, limit int) ([]TopProductInfo, error) {
-	list, err := a.svc.TopProducts(businessID, from, to, limit)
+	list, err := a.svc.TopProducts(businessID, from, to, limit, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +105,7 @@ func (a *analyticsAdapter) TopProducts(businessID uuid.UUID, from, to time.Time,
 }
 
 func (a *analyticsAdapter) SlowMoving(businessID uuid.UUID, days int) ([]SlowMovingInfo, error) {
-	list, err := a.svc.SlowMoving(businessID, days)
+	list, err := a.svc.SlowMoving(businessID, days, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -127,22 +126,25 @@ type inventoryAdapter struct {
 }
 
 func (a *inventoryAdapter) Quantity(businessID, productID uuid.UUID) (int64, error) {
-	level, err := a.repo.GetStockLevel(productID, businessID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, nil
-	}
+	levels, err := a.repo.ListStockLevels(businessID, nil)
 	if err != nil {
 		return 0, err
 	}
-	return level.Quantity, nil
+	var total int64
+	for _, level := range levels {
+		if level.ProductID == productID {
+			total += level.Quantity
+		}
+	}
+	return total, nil
 }
 
 func (a *inventoryAdapter) TotalQuantity(businessID uuid.UUID) (int64, error) {
-	return a.repo.TotalStock(businessID)
+	return a.repo.TotalStock(businessID, nil)
 }
 
 func (a *inventoryAdapter) LowStock(businessID uuid.UUID) ([]StockLevelInfo, error) {
-	levels, err := a.repo.ListLowStock(businessID)
+	levels, err := a.repo.ListLowStock(businessID, nil)
 	if err != nil {
 		return nil, err
 	}

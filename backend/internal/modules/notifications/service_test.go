@@ -64,7 +64,7 @@ func (r *testRepository) MarkAllRead(businessID uuid.UUID) error {
 	return nil
 }
 
-func (r *testRepository) MarkReadByEntity(businessID uuid.UUID, notificationType string, entityID uuid.UUID) error {
+func (r *testRepository) MarkReadByEntity(businessID uuid.UUID, notificationType string, entityID uuid.UUID, locationID *uuid.UUID) error {
 	for _, n := range r.notifications {
 		if n.BusinessID == businessID && n.Type == notificationType && n.EntityID != nil && *n.EntityID == entityID && !n.Read {
 			n.Read = true
@@ -73,7 +73,7 @@ func (r *testRepository) MarkReadByEntity(businessID uuid.UUID, notificationType
 	return nil
 }
 
-func (r *testRepository) ExistsUnread(businessID uuid.UUID, notificationType string, entityID uuid.UUID) (bool, error) {
+func (r *testRepository) ExistsUnread(businessID uuid.UUID, notificationType string, entityID uuid.UUID, locationID *uuid.UUID) (bool, error) {
 	for _, n := range r.notifications {
 		if n.BusinessID == businessID && n.Type == notificationType && n.EntityID != nil && *n.EntityID == entityID && !n.Read {
 			return true, nil

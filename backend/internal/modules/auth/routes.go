@@ -7,6 +7,7 @@ import (
 	"github.com/businessos/backend/internal/config"
 	"github.com/businessos/backend/internal/modules/audit"
 	"github.com/businessos/backend/internal/modules/business"
+	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/businessos/backend/internal/shared/email"
 	"github.com/businessos/backend/internal/shared/middleware"
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,9 @@ func (c *businessOwnerCreator) CreateWithOwner(name, phone string, user *User) e
 	return c.db.Transaction(func(tx *gorm.DB) error {
 		b := &business.Business{Name: name, Phone: phone}
 		if err := tx.Create(b).Error; err != nil {
+			return err
+		}
+		if err := locations.CreateDefaultTx(tx, b.ID); err != nil {
 			return err
 		}
 		user.BusinessID = b.ID

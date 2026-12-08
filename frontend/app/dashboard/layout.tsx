@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/app-shell";
 import { AuthProvider, useAuth } from "@/hooks/useAuth";
+import { LocationsProvider } from "@/hooks/useLocations";
 
 /** Waits for the user session before the permission-aware shell renders. */
 function DashboardFrame({ children }: { children: React.ReactNode }) {
@@ -47,7 +48,9 @@ export default function DashboardLayout({
 
   return (
     <AuthProvider>
-      <DashboardFrame>{children}</DashboardFrame>
+      <LocationsProvider>
+        <DashboardFrame>{children}</DashboardFrame>
+      </LocationsProvider>
     </AuthProvider>
   );
 }

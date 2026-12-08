@@ -1,6 +1,7 @@
 package business
 
 import (
+	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -21,7 +22,12 @@ func NewRepository(db *gorm.DB) Repository {
 }
 
 func (r *repository) Create(b *Business) error {
-	return r.db.Create(b).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(b).Error; err != nil {
+			return err
+		}
+		return locations.CreateDefaultTx(tx, b.ID)
+	})
 }
 
 func (r *repository) FindByID(id uuid.UUID) (*Business, error) {

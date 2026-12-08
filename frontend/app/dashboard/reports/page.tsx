@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 
@@ -48,6 +49,7 @@ function rateLabel(rateBps: number): string {
 /** Daily sales and periodic tax summary for roles with reporting access. */
 export default function ReportsPage() {
   const { can } = usePermissions();
+  const { selectedId } = useLocations();
   const canView = can(PERMISSIONS.reportsRead);
   const [summaries, setSummaries] = useState<DailySummary[]>([]);
   const [tax, setTax] = useState<TaxSummary | null>(null);
@@ -64,24 +66,25 @@ export default function ReportsPage() {
       return;
     }
     api
-      .get("/reports/daily-sales")
+      .get("/reports/daily-sales", { params: selectedId ? { location_id: selectedId } : {} })
       .then((res) => setSummaries(res.data.data || []))
       .catch((err) => setError(err.response?.data?.error || "Failed to load report"))
       .finally(() => setLoading(false));
-  }, [canView]);
+  }, [canView, selectedId]);
 
   useEffect(() => {
     if (!canView) return;
     const params: Record<string, string> = {};
     if (from) params.from = from;
     if (to) params.to = to;
+    if (selectedId) params.location_id = selectedId;
     setTaxLoading(true);
     api
       .get("/reports/tax-summary", { params })
       .then((res) => setTax(res.data.data || null))
       .catch((err) => setError(err.response?.data?.error || "Failed to load tax summary"))
       .finally(() => setTaxLoading(false));
-  }, [canView, from, to]);
+  }, [canView, from, to, selectedId]);
 
   const totalRevenue = summaries.reduce((sum, s) => sum + s.total_revenue, 0);
   const totalSales = summaries.reduce((sum, s) => sum + s.sale_count, 0);

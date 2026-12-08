@@ -15,6 +15,7 @@ import (
 
 	"github.com/businessos/backend/internal/modules/business"
 	"github.com/businessos/backend/internal/modules/inventory"
+	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/businessos/backend/internal/modules/products"
 	"github.com/businessos/backend/internal/modules/suppliers"
 	"github.com/businessos/backend/internal/shared/database"
@@ -22,6 +23,15 @@ import (
 )
 
 const testStatusDraft = "draft"
+
+func testLocationID(t *testing.T, db *gorm.DB, businessID uuid.UUID) uuid.UUID {
+	t.Helper()
+	id, err := locations.NewRepository(db).Resolve(businessID, nil)
+	if err != nil {
+		t.Fatalf("resolve location: %v", err)
+	}
+	return id
+}
 
 func setupTestDB(t *testing.T) (*gorm.DB, uuid.UUID) {
 	t.Helper()
@@ -155,7 +165,11 @@ func receivedQty(t *testing.T, db *gorm.DB, purchaseID, productID uuid.UUID) int
 
 func stockQty(t *testing.T, db *gorm.DB, businessID, productID uuid.UUID) int64 {
 	t.Helper()
-	level, err := inventory.NewRepository(db).GetStockLevel(productID, businessID)
+	locationID, err := locations.NewRepository(db).Resolve(businessID, nil)
+	if err != nil {
+		t.Fatalf("resolve location: %v", err)
+	}
+	level, err := inventory.NewRepository(db).GetStockLevel(productID, businessID, locationID)
 	if err != nil {
 		t.Fatalf("get stock level: %v", err)
 	}
@@ -392,8 +406,8 @@ func TestRepositoryCreateEnforcesUniquePONumberPerBusiness(t *testing.T) {
 	fixture := seedPurchase(t, db, businessID, 1, 1)
 
 	err := db.Exec(
-		"INSERT INTO purchases (business_id, supplier_id, po_number, total_amount) VALUES (?, ?, ?, ?)",
-		businessID, fixture.supplierID, fixture.purchase.PONumber, 100,
+		"INSERT INTO purchases (business_id, location_id, supplier_id, po_number, total_amount) VALUES (?, ?, ?, ?, ?)",
+		businessID, testLocationID(t, db, businessID), fixture.supplierID, fixture.purchase.PONumber, 100,
 	).Error
 	if err == nil {
 		t.Fatal("expected unique violation for a duplicate po_number, got nil")
@@ -406,7 +420,7 @@ func TestListPaginatedFiltersByPONumber(t *testing.T) {
 	seedPurchase(t, db, businessID, 1, 1)
 
 	items, total, err := NewRepository(db).ListPaginated(
-		businessID, 1, 20, nil, nil, nil, nil, &first.purchase.PONumber,
+		businessID, 1, 20, nil, nil, nil, nil, nil, &first.purchase.PONumber,
 	)
 	if err != nil {
 		t.Fatalf("list by po_number: %v", err)
@@ -532,7 +546,7 @@ func TestRepositoryUpdateDraftReplacesItemsAndTotals(t *testing.T) {
 		{ProductID: fixture.productB, Quantity: 1, UnitCost: 400, Subtotal: 400},
 	}
 
-	updated, err := NewRepository(db).Update(fixture.purchase.ID, businessID, newSupplier.ID, 100, "updated note", &expectedAt, false, 0, 0, 0, items)
+	updated, err := NewRepository(db).Update(fixture.purchase.ID, businessID, newSupplier.ID, nil, 100, "updated note", &expectedAt, false, 0, 0, 0, items)
 	if err != nil {
 		t.Fatalf("update purchase: %v", err)
 	}
@@ -594,7 +608,7 @@ func TestRepositoryUpdateRejectsPartiallyReceivedPurchase(t *testing.T) {
 	}
 
 	items := []PurchaseLineItem{{ProductID: fixture.productA, Quantity: 5, UnitCost: 100, Subtotal: 500}}
-	_, err := NewRepository(db).Update(fixture.purchase.ID, businessID, fixture.supplierID, 0, "", nil, false, 0, 0, 0, items)
+	_, err := NewRepository(db).Update(fixture.purchase.ID, businessID, fixture.supplierID, nil, 0, "", nil, false, 0, 0, 0, items)
 	if !errors.Is(err, ErrPurchasePartiallyReceived) {
 		t.Fatalf("error = %v, want %v", err, ErrPurchasePartiallyReceived)
 	}

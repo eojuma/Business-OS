@@ -751,7 +751,7 @@ func (m *mockFinanceService) ListExpenses(uuid.UUID, time.Time, time.Time) ([]fi
 	return m.expenses, nil
 }
 func (m *mockFinanceService) DeleteExpense(uuid.UUID, uuid.UUID) error { return nil }
-func (m *mockFinanceService) Summary(uuid.UUID, time.Time, time.Time) (*finance.Summary, error) {
+func (m *mockFinanceService) Summary(uuid.UUID, time.Time, time.Time, *uuid.UUID) (*finance.Summary, error) {
 	return nil, nil
 }
 

@@ -38,6 +38,7 @@ type Sale struct {
 	ID          uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	BusinessID  uuid.UUID  `gorm:"type:uuid;index;not null" json:"business_id"`
 	CustomerID  *uuid.UUID `gorm:"type:uuid;index" json:"customer_id,omitempty"` // nil = walk-in/cash sale
+	LocationID  uuid.UUID  `gorm:"type:uuid;index;not null" json:"location_id"`
 	SaleType    SaleType   `gorm:"not null;default:cash" json:"sale_type"`
 	TotalAmount int64      `gorm:"not null" json:"total_amount"`         // cents, gross total after discount
 	TaxAmount   int64      `gorm:"not null;default:0" json:"tax_amount"` // cents, output tax in the gross total
@@ -148,6 +149,7 @@ type Return struct {
 	ID           uuid.UUID    `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
 	BusinessID   uuid.UUID    `gorm:"type:uuid;index;not null" json:"business_id"`
 	SaleID       uuid.UUID    `gorm:"type:uuid;index;not null" json:"sale_id"`
+	LocationID   uuid.UUID    `gorm:"type:uuid;index;not null" json:"location_id"`
 	Status       string       `gorm:"not null;default:'completed'" json:"status"`
 	RefundMethod RefundMethod `gorm:"not null" json:"refund_method"`
 	RefundAmount int64        `gorm:"not null" json:"refund_amount"`

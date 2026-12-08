@@ -8,6 +8,10 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- Cash flow forecast for the next 30/60/90 days using open receivables, due
+  payables and historical recurring expenses, with assumptions, confidence
+  notes, chart and summary table.
+
 - Branded PDF generation for invoices, delivery notes and stock reports, with a
   shared PDF layout and business logo configuration.
 

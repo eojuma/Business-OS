@@ -3,6 +3,7 @@ package finance
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/businessos/backend/internal/shared/middleware"
@@ -147,4 +148,42 @@ func (h *Handler) Summary(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusOK, item)
+}
+
+// CashFlowForecast returns a forward-looking daily cash projection and
+// 30/60/90-day summaries.
+func (h *Handler) CashFlowForecast(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+	var locationID *uuid.UUID
+	if raw := c.Query("location_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid location_id")
+			return
+		}
+		locationID = &id
+	}
+	openingCash := int64(0)
+	if raw := c.Query("opening_cash"); raw != "" {
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value < 0 {
+			response.Error(c, http.StatusBadRequest, "opening_cash must be a non-negative integer in cents")
+			return
+		}
+		openingCash = value
+	}
+	forecast, err := h.service.CashFlowForecast(businessID, locationID, openingCash, time.Now())
+	if errors.Is(err, ErrInvalidOpeningCash) {
+		response.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "failed to generate cash flow forecast")
+		return
+	}
+	response.Success(c, http.StatusOK, forecast)
 }

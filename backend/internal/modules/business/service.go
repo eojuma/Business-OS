@@ -2,6 +2,7 @@ package business
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/google/uuid"
 )
@@ -21,6 +22,7 @@ type UpdateInput struct {
 	Phone   *string
 	Email   *string
 	Address *string
+	LogoURL *string
 }
 
 type Service interface {
@@ -83,6 +85,9 @@ func (s *service) Update(id uuid.UUID, input UpdateInput) (*Business, error) {
 	}
 	if input.Address != nil {
 		b.Address = *input.Address
+	}
+	if input.LogoURL != nil {
+		b.LogoURL = strings.TrimSpace(*input.LogoURL)
 	}
 
 	if err := s.repo.Update(b); err != nil {

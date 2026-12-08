@@ -32,8 +32,9 @@ type createRequest struct {
 	Note       string `json:"note"`
 	// ExpectedAt is a calendar date (YYYY-MM-DD); legacy RFC3339 timestamps are
 	// still accepted so existing clients keep working.
-	ExpectedAt *string       `json:"expected_at"`
-	Items      []itemRequest `json:"items" binding:"required,min=1,dive"`
+	ExpectedAt   *string       `json:"expected_at"`
+	TaxInclusive bool          `json:"tax_inclusive"`
+	Items        []itemRequest `json:"items" binding:"required,min=1,dive"`
 }
 type receiveItemRequest struct {
 	ItemID      string `json:"item_id"`
@@ -83,7 +84,7 @@ func (h *Handler) Create(c *gin.Context) {
 		productID, _ := uuid.Parse(item.ProductID)
 		items = append(items, ItemInput{ProductID: productID, Quantity: item.Quantity, UnitCost: item.UnitCost, Note: item.Note})
 	}
-	purchase, err := h.service.Create(CreateInput{BusinessID: businessID, SupplierID: supplierID, AmountPaid: req.AmountPaid, Note: req.Note, ExpectedAt: expectedAt, Items: items})
+	purchase, err := h.service.Create(CreateInput{BusinessID: businessID, SupplierID: supplierID, AmountPaid: req.AmountPaid, Note: req.Note, ExpectedAt: expectedAt, TaxInclusive: req.TaxInclusive, Items: items})
 	if errors.Is(err, suppliers.ErrSupplierNotFound) || errors.Is(err, products.ErrProductNotFound) {
 		response.Error(c, http.StatusNotFound, err.Error())
 		return
@@ -269,11 +270,12 @@ func (h *Handler) Update(c *gin.Context) {
 		items = append(items, ItemInput{ProductID: productID, Quantity: item.Quantity, UnitCost: item.UnitCost, Note: item.Note})
 	}
 	purchase, err := h.service.Update(id, businessID, UpdateInput{
-		SupplierID: supplierID,
-		AmountPaid: req.AmountPaid,
-		Note:       req.Note,
-		ExpectedAt: expectedAt,
-		Items:      items,
+		SupplierID:   supplierID,
+		AmountPaid:   req.AmountPaid,
+		Note:         req.Note,
+		ExpectedAt:   expectedAt,
+		TaxInclusive: req.TaxInclusive,
+		Items:        items,
 	})
 	switch {
 	case errors.Is(err, ErrPurchaseNotFound):

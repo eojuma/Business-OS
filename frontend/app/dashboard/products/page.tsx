@@ -12,7 +12,19 @@ interface Product {
   unit: string;
   price: number; // cents
   sku?: string;
+  tax_rate_id?: string | null;
+  price_includes_tax: boolean;
+  tax_name?: string;
+  tax_rate_bps: number;
 }
+
+type TaxRate = {
+  id: string;
+  name: string;
+  kind: "vat" | "withholding";
+  rate_bps: number;
+  active: boolean;
+};
 
 function formatMoney(cents: number): string {
   return (cents / 100).toFixed(2);
@@ -23,6 +35,7 @@ export default function ProductsPage() {
   const { can } = usePermissions();
   const canManage = can(PERMISSIONS.productsManage);
   const [products, setProducts] = useState<Product[]>([]);
+  const [taxRates, setTaxRates] = useState<TaxRate[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -31,6 +44,8 @@ export default function ProductsPage() {
   const [category, setCategory] = useState("");
   const [unit, setUnit] = useState("");
   const [priceInput, setPriceInput] = useState(""); // shillings, as typed
+  const [taxRateId, setTaxRateId] = useState("");
+  const [priceIncludesTax, setPriceIncludesTax] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
 
@@ -58,6 +73,19 @@ export default function ProductsPage() {
     }
   }
 
+  /** Updates a product's VAT rate or inclusive-pricing flag. */
+  async function saveTax(id: string, taxRateId: string, priceIncludesTax: boolean) {
+    try {
+      await api.patch(`/products/${id}`, {
+        tax_rate_id: taxRateId,
+        price_includes_tax: priceIncludesTax,
+      });
+      await loadProducts();
+    } catch (err: any) {
+      setError(err.response?.data?.error || "Failed to update tax");
+    }
+  }
+
   /** Loads the product catalogue. */
   async function loadProducts() {
     try {
@@ -73,6 +101,14 @@ export default function ProductsPage() {
   useEffect(() => {
     loadProducts();
   }, []);
+
+  useEffect(() => {
+    if (!canManage) return;
+    api
+      .get("/tax-rates")
+      .then((res) => setTaxRates((res.data.data || []).filter((rate: TaxRate) => rate.kind === "vat" && rate.active)))
+      .catch(() => setTaxRates([]));
+  }, [canManage]);
 
   /** Creates a product from the add form. */
   async function handleSubmit(e: React.FormEvent) {
@@ -94,12 +130,16 @@ export default function ProductsPage() {
         category,
         unit,
         price: priceCents,
+        tax_rate_id: taxRateId || null,
+        price_includes_tax: priceIncludesTax,
       });
 
       setName("");
       setCategory("");
       setUnit("");
       setPriceInput("");
+      setTaxRateId("");
+      setPriceIncludesTax(false);
       await loadProducts();
     } catch (err: any) {
       setFormError(err.response?.data?.error || "Failed to add product");
@@ -151,6 +191,26 @@ export default function ProductsPage() {
           className="rounded border border-border px-3 py-2"
           required
         />
+        <select
+          className="rounded border border-border px-3 py-2"
+          value={taxRateId}
+          onChange={(e) => setTaxRateId(e.target.value)}
+        >
+          <option value="">Default VAT rate</option>
+          {taxRates.map((rate) => (
+            <option key={rate.id} value={rate.id}>
+              {rate.name} ({(rate.rate_bps / 100).toFixed(2)}%)
+            </option>
+          ))}
+        </select>
+        <label className="flex items-center gap-2 text-sm text-muted">
+          <input
+            type="checkbox"
+            checked={priceIncludesTax}
+            onChange={(e) => setPriceIncludesTax(e.target.checked)}
+          />
+          Price already includes tax
+        </label>
         <button
           type="submit"
           disabled={submitting}
@@ -174,6 +234,7 @@ export default function ProductsPage() {
               <th className="py-2">Name</th>
               <th className="py-2">Category</th>
               <th className="py-2">Unit</th>
+              <th className="py-2">Tax</th>
               <th className="py-2 text-right">Price</th>
               {canManage && <th className="py-2 text-right">Adjust</th>}
             </tr>
@@ -184,6 +245,37 @@ export default function ProductsPage() {
                 <td className="py-2">{p.name}</td>
                 <td className="py-2">{p.category || "—"}</td>
                 <td className="py-2">{p.unit}</td>
+                <td className="py-2 text-xs text-muted">
+                  {canManage ? (
+                    <div className="space-y-1">
+                      <select
+                        className="rounded border border-border px-2 py-1 text-xs"
+                        value={p.tax_rate_id || ""}
+                        onChange={(e) => void saveTax(p.id, e.target.value, p.price_includes_tax)}
+                      >
+                        <option value="">Default VAT</option>
+                        {taxRates.map((rate) => (
+                          <option key={rate.id} value={rate.id}>
+                            {rate.name}
+                          </option>
+                        ))}
+                      </select>
+                      <label className="flex items-center gap-1">
+                        <input
+                          type="checkbox"
+                          checked={p.price_includes_tax}
+                          onChange={(e) => void saveTax(p.id, p.tax_rate_id || "", e.target.checked)}
+                        />
+                        incl.
+                      </label>
+                    </div>
+                  ) : (
+                    <>
+                      {p.tax_name ? `${p.tax_name} · ${(p.tax_rate_bps / 100).toFixed(2)}%` : "No tax"}
+                      {p.price_includes_tax ? " · incl." : ""}
+                    </>
+                  )}
+                </td>
                 <td className="py-2 text-right">KSh {formatMoney(p.price)}</td>
                 {canManage && <td className="py-2 text-right">
                   {editingId === p.id ? (

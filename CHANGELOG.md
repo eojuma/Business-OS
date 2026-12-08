@@ -8,6 +8,11 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- Tax handling for VAT and withholding: configurable business tax rates,
+  per-product VAT selection and inclusive/exclusive pricing, tax snapshots on
+  sales, returns, invoices and purchases, informational withholding on
+  received purchases, and a periodic tax summary report.
+
 - Resend transactional email delivery (`RESEND_API_KEY` / `RESEND_FROM`),
   preferred over SMTP when configured, with a `cmd/mailtest` smoke-test command.
 

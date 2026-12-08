@@ -5,6 +5,8 @@ import (
 	"math"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/products"
+	"github.com/businessos/backend/internal/shared/tax"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -32,15 +34,17 @@ type CreateInput struct {
 	AmountPaid             int64
 	Note                   string
 	ExpectedAt             *time.Time
+	TaxInclusive           bool
 	Items                  []ItemInput
 }
 
 type UpdateInput struct {
-	SupplierID uuid.UUID
-	AmountPaid int64
-	Note       string
-	ExpectedAt *time.Time
-	Items      []ItemInput
+	SupplierID   uuid.UUID
+	AmountPaid   int64
+	Note         string
+	ExpectedAt   *time.Time
+	TaxInclusive bool
+	Items        []ItemInput
 }
 
 type ReceiveItemInput struct {
@@ -75,26 +79,68 @@ func NewService(repo Repository, inventory InventoryReceiver, suppliers Supplier
 	return &service{repo: repo, inventory: inventory, suppliers: suppliers, products: products}
 }
 
-// buildLineItems validates the requested quantities and computes the line
-// subtotals and purchase total, rejecting values that would overflow int64.
-func buildLineItems(inputs []ItemInput) ([]PurchaseLineItem, int64, error) {
+// buildLineItems validates the requested quantities and computes tax-aware
+// line amounts. Purchase unit costs are net by default; tax_inclusive means
+// the entered unit cost already contains tax and the net cost is extracted.
+func (s *service) buildLineItems(businessID uuid.UUID, inputs []ItemInput, taxInclusive bool) ([]PurchaseLineItem, int64, int64, error) {
 	items := make([]PurchaseLineItem, 0, len(inputs))
-	var total int64
+	var total, taxTotal int64
 	for _, item := range inputs {
 		if item.Quantity <= 0 || item.UnitCost < 0 {
-			return nil, 0, ErrInvalidPurchaseItem
+			return nil, 0, 0, ErrInvalidPurchaseItem
 		}
 		if item.UnitCost > 0 && item.Quantity > math.MaxInt64/item.UnitCost {
-			return nil, 0, ErrInvalidPurchaseItem
+			return nil, 0, 0, ErrInvalidPurchaseItem
 		}
-		subtotal := item.Quantity * item.UnitCost
-		if subtotal > math.MaxInt64-total {
-			return nil, 0, ErrInvalidPurchaseItem
+		pricing, err := s.repo.GetProductPricing(businessID, item.ProductID)
+		if err != nil {
+			return nil, 0, 0, products.ErrProductNotFound
 		}
-		total += subtotal
-		items = append(items, PurchaseLineItem{ProductID: item.ProductID, Quantity: item.Quantity, UnitCost: item.UnitCost, Subtotal: subtotal, Note: item.Note})
+		var net, taxAmount, gross, netUnitCost int64
+		if taxInclusive {
+			netUnitCost, _, _, err = tax.Line(item.UnitCost, 1, pricing.TaxRateBps, true)
+			if err != nil {
+				return nil, 0, 0, ErrInvalidPurchaseItem
+			}
+			gross = item.UnitCost * item.Quantity
+			net = netUnitCost * item.Quantity
+			taxAmount = gross - net
+		} else {
+			netUnitCost = item.UnitCost
+			net, taxAmount, gross, err = tax.Line(item.UnitCost, item.Quantity, pricing.TaxRateBps, false)
+			if err != nil {
+				return nil, 0, 0, ErrInvalidPurchaseItem
+			}
+		}
+		if gross > math.MaxInt64-total || taxAmount > math.MaxInt64-taxTotal {
+			return nil, 0, 0, ErrInvalidPurchaseItem
+		}
+		total += gross
+		taxTotal += taxAmount
+		items = append(items, PurchaseLineItem{
+			ProductID:    item.ProductID,
+			Quantity:     item.Quantity,
+			UnitCost:     item.UnitCost,
+			NetUnitCost:  netUnitCost,
+			Subtotal:     gross,
+			TaxRateID:    pricing.TaxRateID,
+			TaxName:      pricing.TaxName,
+			TaxRateBps:   pricing.TaxRateBps,
+			TaxInclusive: taxInclusive,
+			NetAmount:    net,
+			TaxAmount:    taxAmount,
+			Note:         item.Note,
+		})
 	}
-	return items, total, nil
+	return items, total, taxTotal, nil
+}
+
+func withholdingAmount(netTotal, rateBps int64) (int64, error) {
+	if rateBps <= 0 || netTotal <= 0 {
+		return 0, nil
+	}
+	_, amount, _, err := tax.Line(netTotal, 1, rateBps, false)
+	return amount, err
 }
 
 func (s *service) Create(input CreateInput) (*Purchase, error) {
@@ -103,14 +149,22 @@ func (s *service) Create(input CreateInput) (*Purchase, error) {
 	}
 	// Copy the optional expected date and per-line notes onto the persisted
 	// purchase model; the repository stores them as-is.
-	items, total, err := buildLineItems(input.Items)
+	items, total, taxTotal, err := s.buildLineItems(input.BusinessID, input.Items, input.TaxInclusive)
 	if err != nil {
 		return nil, err
 	}
 	if input.AmountPaid < 0 || input.AmountPaid > total {
 		return nil, ErrInvalidAmountPaid
 	}
-	purchase := &Purchase{BusinessID: input.BusinessID, SupplierID: input.SupplierID, Status: "draft", TotalAmount: total, AmountPaid: input.AmountPaid, Note: input.Note, ExpectedAt: input.ExpectedAt}
+	withholdingRate, err := s.repo.DefaultWithholdingRate(input.BusinessID)
+	if err != nil {
+		return nil, err
+	}
+	withholding, err := withholdingAmount(total-taxTotal, withholdingRate)
+	if err != nil {
+		return nil, ErrInvalidPurchaseItem
+	}
+	purchase := &Purchase{BusinessID: input.BusinessID, SupplierID: input.SupplierID, Status: "draft", TotalAmount: total, TaxInclusive: input.TaxInclusive, TaxAmount: taxTotal, WithholdingRateBps: withholdingRate, WithholdingTaxAmount: withholding, AmountPaid: input.AmountPaid, Note: input.Note, ExpectedAt: input.ExpectedAt}
 	if err := s.repo.Create(purchase, items); err != nil {
 		return nil, err
 	}
@@ -143,14 +197,22 @@ func (s *service) Update(id, businessID uuid.UUID, input UpdateInput) (*Purchase
 	if len(input.Items) == 0 {
 		return nil, ErrEmptyPurchase
 	}
-	items, total, err := buildLineItems(input.Items)
+	items, total, taxTotal, err := s.buildLineItems(businessID, input.Items, input.TaxInclusive)
 	if err != nil {
 		return nil, err
 	}
 	if input.AmountPaid < 0 || input.AmountPaid > total {
 		return nil, ErrInvalidAmountPaid
 	}
-	purchase, err := s.repo.Update(id, businessID, input.SupplierID, input.AmountPaid, input.Note, input.ExpectedAt, items)
+	withholdingRate, err := s.repo.DefaultWithholdingRate(businessID)
+	if err != nil {
+		return nil, err
+	}
+	withholding, err := withholdingAmount(total-taxTotal, withholdingRate)
+	if err != nil {
+		return nil, ErrInvalidPurchaseItem
+	}
+	purchase, err := s.repo.Update(id, businessID, input.SupplierID, input.AmountPaid, input.Note, input.ExpectedAt, input.TaxInclusive, taxTotal, withholdingRate, withholding, items)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrPurchaseNotFound
 	}

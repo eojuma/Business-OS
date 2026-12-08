@@ -7,6 +7,7 @@ import { QuotationsPanel } from "@/components/quotations-panel";
 import { ReturnsPanel } from "@/components/returns-panel";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
+import { computeTaxLine, formatTaxRate } from "@/lib/tax";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Minus, Plus, Printer, Search, Trash2 } from "lucide-react";
 
@@ -15,6 +16,9 @@ interface Product {
   name: string;
   unit: string;
   price: number; // cents
+  tax_name?: string;
+  tax_rate_bps: number;
+  price_includes_tax: boolean;
 }
 
 interface Customer {
@@ -44,10 +48,21 @@ interface RecordedSale {
   sale_type: SaleType;
   customer_id?: string;
   total_amount: number;
+  tax_amount: number;
   discount: number;
   created_at: string;
   valid_until?: string;
-  line_items?: { product_id: string; quantity: number; unit_price: number; subtotal: number }[];
+  line_items?: {
+    product_id: string;
+    quantity: number;
+    unit_price: number;
+    subtotal: number;
+    net_amount: number;
+    tax_amount: number;
+    tax_name?: string;
+    tax_rate_bps: number;
+    tax_inclusive: boolean;
+  }[];
   invoice?: { invoice_number: string; due_date: string };
 }
 
@@ -151,7 +166,7 @@ export default function SalesPage() {
   const estimatedTotal = items.reduce((sum, item) => {
     const product = productById[item.productId];
     if (!product) return sum;
-    return sum + product.price * item.quantity;
+    return sum + computeTaxLine(product.price, item.quantity, product.tax_rate_bps || 0, product.price_includes_tax).gross;
   }, 0);
 
   /** Submits the sale, credit sale, or quotation. */
@@ -328,6 +343,7 @@ export default function SalesPage() {
                         <p className="truncate text-sm font-semibold">{product.name}</p>
                         <p className="text-xs text-muted">
                           {formatMoney(product.price)}/{product.unit}
+                          {product.tax_rate_bps > 0 && ` · ${product.tax_name || "VAT"} ${formatTaxRate(product.tax_rate_bps)}`}
                         </p>
                       </div>
                       <div className="flex items-center gap-1">
@@ -345,7 +361,9 @@ export default function SalesPage() {
                           <Plus size={14} />
                         </button>
                       </div>
-                      <p className="w-24 text-right text-sm font-semibold">{formatMoney(product.price * item.quantity)}</p>
+                      <p className="w-24 text-right text-sm font-semibold">
+                        {formatMoney(computeTaxLine(product.price, item.quantity, product.tax_rate_bps || 0, product.price_includes_tax).gross)}
+                      </p>
                       <button type="button" onClick={() => removeItem(item.productId)} className="rounded-md p-1.5 text-danger hover:bg-danger-soft" aria-label="Remove">
                         <Trash2 size={15} />
                       </button>
@@ -576,7 +594,25 @@ function ReceiptView({
             </div>
             <p className="mt-1 text-[10px] text-subtle">Scan to verify</p>
           </div>
-          <div className="text-right">
+          <div className="min-w-48 text-right">
+            <div className="mb-2 space-y-1 text-xs text-muted">
+              <p className="flex justify-between gap-6">
+                <span>Subtotal</span>
+                <span>{formatMoney((receipt.total_amount || 0) + (receipt.discount || 0))}</span>
+              </p>
+              {(receipt.tax_amount || 0) > 0 && (
+                <p className="flex justify-between gap-6">
+                  <span>VAT included</span>
+                  <span>{formatMoney(receipt.tax_amount)}</span>
+                </p>
+              )}
+              {(receipt.discount || 0) > 0 && (
+                <p className="flex justify-between gap-6">
+                  <span>Discount</span>
+                  <span>-{formatMoney(receipt.discount)}</span>
+                </p>
+              )}
+            </div>
             <p className="text-xs uppercase text-muted">Total</p>
             <p className="text-2xl font-bold">{formatMoney(receipt.total_amount)}</p>
             {type === "quotation" && (

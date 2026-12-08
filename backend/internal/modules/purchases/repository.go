@@ -8,6 +8,7 @@ import (
 
 	"github.com/businessos/backend/internal/modules/products"
 	"github.com/businessos/backend/internal/modules/suppliers"
+	"github.com/businessos/backend/internal/shared/tax"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -33,10 +34,12 @@ type Repository interface {
 	List(businessID uuid.UUID, supplierID *uuid.UUID) ([]Purchase, error)
 	Receive(id, businessID uuid.UUID, items []ReceiveItemInput, inventory InventoryReceiver, suppliers SupplierCharger, products ProductCostUpdater) (*Purchase, error)
 	ListPaginated(businessID uuid.UUID, page, limit int, status *string, supplierID *uuid.UUID, dateFrom *string, dateTo *string, poNumber *string) ([]Purchase, int64, error)
-	Update(id, businessID uuid.UUID, supplierID uuid.UUID, amountPaid int64, note string, expectedAt *time.Time, items []PurchaseLineItem) (*Purchase, error)
+	Update(id, businessID uuid.UUID, supplierID uuid.UUID, amountPaid int64, note string, expectedAt *time.Time, taxInclusive bool, taxAmount, withholdingRateBps, withholdingTaxAmount int64, items []PurchaseLineItem) (*Purchase, error)
 	Delete(id, businessID uuid.UUID) error
-	CreateReorderDraft(businessID, supplierID uuid.UUID, items []PurchaseLineItem, snapshot json.RawMessage) (*Purchase, error)
+	CreateReorderDraft(businessID, supplierID uuid.UUID, items []PurchaseLineItem, snapshot json.RawMessage, taxAmount, withholdingRateBps, withholdingTaxAmount int64) (*Purchase, error)
 	SuppliersWithOpenDraft(businessID uuid.UUID) (map[uuid.UUID]bool, error)
+	GetProductPricing(businessID, productID uuid.UUID) (products.Pricing, error)
+	DefaultWithholdingRate(businessID uuid.UUID) (int64, error)
 }
 
 type repository struct{ db *gorm.DB }
@@ -66,6 +69,23 @@ func validateProductsTx(tx *gorm.DB, businessID uuid.UUID, items []PurchaseLineI
 		return products.ErrProductNotFound
 	}
 	return nil
+}
+
+// GetProductPricing returns the tax-aware catalogue view used while building
+// purchase lines.
+func (r *repository) GetProductPricing(businessID, productID uuid.UUID) (products.Pricing, error) {
+	return products.NewRepository(r.db).GetPricing(businessID, productID)
+}
+
+// DefaultWithholdingRate returns the active default withholding rate, or zero
+// when the business has not configured one.
+func (r *repository) DefaultWithholdingRate(businessID uuid.UUID) (int64, error) {
+	var rateBps int64
+	err := r.db.Table("tax_rates").
+		Select("rate_bps").
+		Where("business_id = ? AND kind = ? AND is_default AND active", businessID, "withholding").
+		Scan(&rateBps).Error
+	return rateBps, err
 }
 
 func (r *repository) Create(purchase *Purchase, items []PurchaseLineItem) error {
@@ -117,19 +137,24 @@ func insertPurchaseTx(tx *gorm.DB, purchase *Purchase, items []PurchaseLineItem)
 
 // CreateReorderDraft creates an automated draft purchase for a supplier and
 // records the stock snapshot that triggered it.
-func (r *repository) CreateReorderDraft(businessID, supplierID uuid.UUID, items []PurchaseLineItem, snapshot json.RawMessage) (*Purchase, error) {
+func (r *repository) CreateReorderDraft(businessID, supplierID uuid.UUID, items []PurchaseLineItem, snapshot json.RawMessage, taxAmount, withholdingRateBps, withholdingTaxAmount int64) (*Purchase, error) {
 	var total int64
 	for i := range items {
-		items[i].Subtotal = items[i].Quantity * items[i].UnitCost
+		if items[i].Subtotal == 0 {
+			items[i].Subtotal = items[i].Quantity * items[i].UnitCost
+		}
 		total += items[i].Subtotal
 	}
 	purchase := &Purchase{
-		BusinessID:      businessID,
-		SupplierID:      supplierID,
-		Status:          "draft",
-		Source:          "reorder",
-		TotalAmount:     total,
-		ReorderSnapshot: snapshot,
+		BusinessID:           businessID,
+		SupplierID:           supplierID,
+		Status:               "draft",
+		Source:               "reorder",
+		TotalAmount:          total,
+		TaxAmount:            taxAmount,
+		WithholdingRateBps:   withholdingRateBps,
+		WithholdingTaxAmount: withholdingTaxAmount,
+		ReorderSnapshot:      snapshot,
 	}
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		return insertPurchaseTx(tx, purchase, items)
@@ -338,18 +363,34 @@ func (r *repository) Receive(id, businessID uuid.UUID, items []ReceiveItemInput,
 
 		var previouslyReceivedValue int64
 		for _, item := range purchase.Items {
-			previouslyReceivedValue += item.ReceivedQty * item.UnitCost
+			value, err := tax.Prorate(item.Subtotal, item.ReceivedQty, item.Quantity)
+			if err != nil {
+				return err
+			}
+			previouslyReceivedValue += value
 		}
 
 		var newlyReceivedValue int64
 		for idx, quantity := range plan {
 			item := &purchase.Items[idx]
+			previousValue, err := tax.Prorate(item.Subtotal, item.ReceivedQty, item.Quantity)
+			if err != nil {
+				return err
+			}
+			nextValue, err := tax.Prorate(item.Subtotal, item.ReceivedQty+quantity, item.Quantity)
+			if err != nil {
+				return err
+			}
 			item.ReceivedQty += quantity
-			newlyReceivedValue += quantity * item.UnitCost
+			newlyReceivedValue += nextValue - previousValue
 			if err := inventory.RecordMovementTx(tx, businessID, item.ProductID, "restock", quantity, "purchase "+purchase.ID.String()); err != nil {
 				return err
 			}
-			if err := products.UpdateCostPriceTx(tx, businessID, item.ProductID, item.UnitCost); err != nil {
+			netUnitCost := item.NetUnitCost
+			if netUnitCost == 0 {
+				netUnitCost = item.UnitCost
+			}
+			if err := products.UpdateCostPriceTx(tx, businessID, item.ProductID, netUnitCost); err != nil {
 				return err
 			}
 			if err := tx.Model(&PurchaseLineItem{}).Where("id = ?", item.ID).
@@ -392,7 +433,7 @@ func (r *repository) Receive(id, businessID uuid.UUID, items []ReceiveItemInput,
 // Update replaces the editable fields of a draft purchase. It refuses to touch
 // a purchase that has already been received, or one where any line item has
 // stock against it, because changing quantities then would corrupt receipts.
-func (r *repository) Update(id, businessID uuid.UUID, supplierID uuid.UUID, amountPaid int64, note string, expectedAt *time.Time, items []PurchaseLineItem) (*Purchase, error) {
+func (r *repository) Update(id, businessID uuid.UUID, supplierID uuid.UUID, amountPaid int64, note string, expectedAt *time.Time, taxInclusive bool, taxAmount, withholdingRateBps, withholdingTaxAmount int64, items []PurchaseLineItem) (*Purchase, error) {
 	var purchase Purchase
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: lockForUpdate}).Preload("Items").
@@ -442,11 +483,15 @@ func (r *repository) Update(id, businessID uuid.UUID, supplierID uuid.UUID, amou
 		}
 		if err := tx.Model(&Purchase{}).Where("id = ? AND business_id = ?", purchase.ID, businessID).
 			Updates(map[string]interface{}{
-				"supplier_id":  supplierID,
-				"amount_paid":  amountPaid,
-				"note":         note,
-				"expected_at":  expectedAt,
-				"total_amount": total,
+				"supplier_id":            supplierID,
+				"amount_paid":            amountPaid,
+				"note":                   note,
+				"expected_at":            expectedAt,
+				"total_amount":           total,
+				"tax_inclusive":          taxInclusive,
+				"tax_amount":             taxAmount,
+				"withholding_rate_bps":   withholdingRateBps,
+				"withholding_tax_amount": withholdingTaxAmount,
 			}).Error; err != nil {
 			return err
 		}

@@ -11,6 +11,7 @@ var (
 	ErrInvalidPrice        = errors.New("price cannot be negative")
 	ErrSupplierNotFound    = errors.New("preferred supplier not found")
 	ErrInvalidReorderSetup = errors.New("reorder point and quantity cannot be negative")
+	ErrTaxRateNotFound     = errors.New("tax rate not found")
 )
 
 // SupplierValidator confirms a preferred supplier belongs to the business.
@@ -19,26 +20,31 @@ type SupplierValidator interface {
 }
 
 type CreateInput struct {
-	BusinessID      uuid.UUID
-	Name            string
-	Category        string
-	Unit            string
-	Price           int64 // cents
-	SKU             string
-	SupplierID      *uuid.UUID
-	ReorderPoint    *int64
-	ReorderQuantity *int64
+	BusinessID       uuid.UUID
+	Name             string
+	Category         string
+	Unit             string
+	Price            int64 // cents
+	SKU              string
+	SupplierID       *uuid.UUID
+	ReorderPoint     *int64
+	ReorderQuantity  *int64
+	TaxRateID        *uuid.UUID
+	PriceIncludesTax bool
 }
 
 type UpdateInput struct {
-	Name            *string
-	Category        *string
-	Unit            *string
-	Price           *int64
-	SKU             *string
-	SupplierID      *uuid.UUID
-	ReorderPoint    *int64
-	ReorderQuantity *int64
+	Name             *string
+	Category         *string
+	Unit             *string
+	Price            *int64
+	SKU              *string
+	SupplierID       *uuid.UUID
+	ReorderPoint     *int64
+	ReorderQuantity  *int64
+	TaxRateID        *uuid.UUID
+	PriceIncludesTax *bool
+	ClearTaxRate     bool
 }
 
 type Service interface {
@@ -81,6 +87,21 @@ func (s *service) validateReorderSetup(businessID uuid.UUID, supplierID *uuid.UU
 	return nil
 }
 
+// validateTaxRate checks an optional product VAT rate.
+func (s *service) validateTaxRate(businessID uuid.UUID, taxRateID *uuid.UUID) error {
+	if taxRateID == nil {
+		return nil
+	}
+	ok, err := s.repo.ValidateTaxRate(businessID, *taxRateID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrTaxRateNotFound
+	}
+	return nil
+}
+
 // Create creates a new product with the given input.
 func (s *service) Create(input CreateInput) (*Product, error) {
 	if input.Price < 0 {
@@ -89,17 +110,22 @@ func (s *service) Create(input CreateInput) (*Product, error) {
 	if err := s.validateReorderSetup(input.BusinessID, input.SupplierID, input.ReorderPoint, input.ReorderQuantity); err != nil {
 		return nil, err
 	}
+	if err := s.validateTaxRate(input.BusinessID, input.TaxRateID); err != nil {
+		return nil, err
+	}
 
 	p := &Product{
-		BusinessID:      input.BusinessID,
-		Name:            input.Name,
-		Category:        input.Category,
-		Unit:            input.Unit,
-		Price:           input.Price,
-		SKU:             input.SKU,
-		SupplierID:      input.SupplierID,
-		ReorderPoint:    input.ReorderPoint,
-		ReorderQuantity: input.ReorderQuantity,
+		BusinessID:       input.BusinessID,
+		Name:             input.Name,
+		Category:         input.Category,
+		Unit:             input.Unit,
+		Price:            input.Price,
+		SKU:              input.SKU,
+		SupplierID:       input.SupplierID,
+		ReorderPoint:     input.ReorderPoint,
+		ReorderQuantity:  input.ReorderQuantity,
+		TaxRateID:        input.TaxRateID,
+		PriceIncludesTax: input.PriceIncludesTax,
 	}
 
 	if err := s.repo.Create(p); err != nil {
@@ -158,6 +184,19 @@ func (s *service) Update(id, businessID uuid.UUID, input UpdateInput) (*Product,
 	}
 	if input.ReorderQuantity != nil {
 		p.ReorderQuantity = input.ReorderQuantity
+	}
+	if input.ClearTaxRate {
+		p.TaxRateID = nil
+	} else {
+		if err := s.validateTaxRate(businessID, input.TaxRateID); err != nil {
+			return nil, err
+		}
+		if input.TaxRateID != nil {
+			p.TaxRateID = input.TaxRateID
+		}
+	}
+	if input.PriceIncludesTax != nil {
+		p.PriceIncludesTax = *input.PriceIncludesTax
 	}
 
 	if err := s.repo.Update(p); err != nil {

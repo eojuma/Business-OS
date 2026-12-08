@@ -13,8 +13,27 @@ type DailySalesSummary struct {
 	SaleCount    int64     `json:"sale_count"`
 }
 
+type TaxRateSummary struct {
+	TaxRateID *uuid.UUID `json:"tax_rate_id,omitempty"`
+	TaxName   string     `json:"tax_name"`
+	RateBps   int64      `json:"rate_bps"`
+	TaxAmount int64      `json:"tax_amount"`
+}
+
+type TaxSummary struct {
+	From           time.Time        `json:"from"`
+	To             time.Time        `json:"to"`
+	OutputTax      int64            `json:"output_tax"`
+	InputTax       int64            `json:"input_tax"`
+	WithholdingTax int64            `json:"withholding_tax"`
+	NetVATPayable  int64            `json:"net_vat_payable"`
+	OutputByRate   []TaxRateSummary `json:"output_by_rate"`
+	InputByRate    []TaxRateSummary `json:"input_by_rate"`
+}
+
 type Repository interface {
 	DailySalesSummaries(businessID uuid.UUID, from, to time.Time) ([]DailySalesSummary, error)
+	TaxSummary(businessID uuid.UUID, from, to time.Time) (*TaxSummary, error)
 }
 
 type repository struct {
@@ -50,4 +69,58 @@ func (r *repository) DailySalesSummaries(businessID uuid.UUID, from, to time.Tim
 		return nil, err
 	}
 	return results, nil
+}
+
+// TaxSummary aggregates output VAT from invoices net of completed returns,
+// input VAT from received purchases, and withholding on received purchases.
+func (r *repository) TaxSummary(businessID uuid.UUID, from, to time.Time) (*TaxSummary, error) {
+	summary := &TaxSummary{From: from, To: to, OutputByRate: []TaxRateSummary{}, InputByRate: []TaxRateSummary{}}
+
+	err := r.db.Raw(`
+		WITH entries AS (
+			SELECT li.tax_rate_id, li.tax_name, li.tax_rate_bps, li.tax_amount
+			FROM sale_line_items li
+			JOIN invoices i ON i.sale_id = li.sale_id
+			WHERE i.business_id = ? AND i.issue_date BETWEEN ? AND ?
+			UNION ALL
+			SELECT ri.tax_rate_id, ri.tax_name, ri.tax_rate_bps, -ri.tax_amount
+			FROM sale_return_items ri
+			JOIN sale_returns sr ON sr.id = ri.return_id
+			WHERE sr.business_id = ? AND sr.status = 'completed' AND sr.created_at BETWEEN ? AND ?
+		)
+		SELECT tax_rate_id, tax_name, tax_rate_bps, COALESCE(SUM(tax_amount), 0) AS tax_amount
+		FROM entries
+		GROUP BY tax_rate_id, tax_name, tax_rate_bps
+		HAVING SUM(tax_amount) <> 0
+		ORDER BY tax_rate_bps DESC`,
+		businessID, from, to, businessID, from, to).Scan(&summary.OutputByRate).Error
+	if err != nil {
+		return nil, err
+	}
+	err = r.db.Raw(`
+		SELECT li.tax_rate_id, li.tax_name, li.tax_rate_bps, COALESCE(SUM(li.tax_amount), 0) AS tax_amount
+		FROM purchase_line_items li
+		JOIN purchases p ON p.id = li.purchase_id
+		WHERE p.business_id = ? AND p.status = 'received' AND p.received_at BETWEEN ? AND ?
+		GROUP BY li.tax_rate_id, li.tax_name, li.tax_rate_bps
+		HAVING SUM(li.tax_amount) <> 0
+		ORDER BY li.tax_rate_bps DESC`,
+		businessID, from, to).Scan(&summary.InputByRate).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range summary.OutputByRate {
+		summary.OutputTax += entry.TaxAmount
+	}
+	for _, entry := range summary.InputByRate {
+		summary.InputTax += entry.TaxAmount
+	}
+	if err := r.db.Table("purchases").
+		Select("COALESCE(SUM(withholding_tax_amount), 0)").
+		Where("business_id = ? AND status = 'received' AND received_at BETWEEN ? AND ?", businessID, from, to).
+		Scan(&summary.WithholdingTax).Error; err != nil {
+		return nil, err
+	}
+	summary.NetVATPayable = summary.OutputTax - summary.InputTax
+	return summary, nil
 }

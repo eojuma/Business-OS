@@ -27,8 +27,9 @@ type Invoice struct {
 	Status        Status     `gorm:"not null;default:'unpaid'" json:"status"`
 	IssueDate     time.Time  `gorm:"not null" json:"issue_date"`
 	DueDate       time.Time  `gorm:"not null" json:"due_date"`
-	Subtotal      int64      `gorm:"not null" json:"subtotal"`
+	Subtotal      int64      `gorm:"not null" json:"subtotal"` // gross before discount
 	Discount      int64      `gorm:"not null;default:0" json:"discount"`
+	TaxAmount     int64      `gorm:"not null;default:0" json:"tax_amount"`
 	TotalAmount   int64      `gorm:"not null" json:"total_amount"`
 	AmountPaid    int64      `gorm:"not null;default:0" json:"amount_paid"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -36,8 +37,25 @@ type Invoice struct {
 
 	Customer         *customers.Customer `gorm:"foreignKey:CustomerID" json:"customer,omitempty"`
 	Payments         []InvoicePayment    `gorm:"foreignKey:InvoiceID" json:"payments,omitempty"`
+	LineItems        []InvoiceLineItem   `gorm:"-" json:"line_items,omitempty"`
 	RemainingBalance int64               `gorm:"-" json:"remaining_balance"`
 	IsOverdue        bool                `gorm:"-" json:"is_overdue"`
+}
+
+// InvoiceLineItem exposes the sale line snapshot on the invoice document.
+type InvoiceLineItem struct {
+	ID           uuid.UUID  `json:"id"`
+	ProductID    uuid.UUID  `json:"product_id"`
+	ProductName  string     `json:"product_name,omitempty"`
+	Quantity     int64      `json:"quantity"`
+	UnitPrice    int64      `json:"unit_price"`
+	Subtotal     int64      `json:"subtotal"`
+	TaxRateID    *uuid.UUID `json:"tax_rate_id,omitempty"`
+	TaxName      string     `json:"tax_name,omitempty"`
+	TaxRateBps   int64      `json:"tax_rate_bps"`
+	TaxInclusive bool       `json:"tax_inclusive"`
+	NetAmount    int64      `json:"net_amount"`
+	TaxAmount    int64      `json:"tax_amount"`
 }
 
 func (Invoice) TableName() string { return "invoices" }

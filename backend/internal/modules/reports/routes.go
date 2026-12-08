@@ -16,5 +16,6 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	group := rg.Group("/reports")
 	{
 		group.GET("/daily-sales", handler.DailySales)
+		group.GET("/tax-summary", handler.TaxSummary)
 	}
 }

@@ -14,8 +14,9 @@ import { api } from "@/lib/api";
 import { PageHeader, formatMoney } from "@/components/app-shell";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
+import { computeTaxLine } from "@/lib/tax";
 
-type Product = { id: string; name: string; unit: string };
+type Product = { id: string; name: string; unit: string; tax_rate_bps: number; tax_name?: string };
 type Supplier = { id: string; name: string; deleted_at?: string | null };
 type LineItem = {
   id?: string;
@@ -24,6 +25,8 @@ type LineItem = {
   unit_cost: number;
   subtotal: number;
   received_qty: number;
+  net_amount: number;
+  tax_amount: number;
   note?: string;
 };
 type Purchase = {
@@ -32,6 +35,10 @@ type Purchase = {
   supplier_id: string;
   status: string;
   total_amount: number;
+  tax_inclusive: boolean;
+  tax_amount: number;
+  withholding_rate_bps: number;
+  withholding_tax_amount: number;
   amount_paid: number;
   note?: string;
   expected_at?: string | null;
@@ -188,6 +195,7 @@ export default function PurchasesPage() {
   const [formPaid, setFormPaid] = useState("");
   const [formNote, setFormNote] = useState("");
   const [formExpected, setFormExpected] = useState("");
+  const [formTaxInclusive, setFormTaxInclusive] = useState(false);
   const [formRows, setFormRows] = useState<FormRow[]>([{ ...emptyRow }]);
   const [saving, setSaving] = useState(false);
 
@@ -262,9 +270,18 @@ export default function PurchasesPage() {
     };
   }, []);
 
-  const formTotalCents = formRows.reduce(
-    (sum, row) => sum + Number(row.quantity || 0) * toCents(row.unit_cost),
-    0,
+  const formTotals = formRows.reduce(
+    (totals, row) => {
+      const product = products.find((p) => p.id === row.product_id);
+      const line = computeTaxLine(
+        toCents(row.unit_cost),
+        Number(row.quantity || 0),
+        product?.tax_rate_bps || 0,
+        formTaxInclusive,
+      );
+      return { gross: totals.gross + line.gross, tax: totals.tax + line.tax };
+    },
+    { gross: 0, tax: 0 },
   );
 
   function resetFilters() {
@@ -285,6 +302,7 @@ export default function PurchasesPage() {
     setFormPaid("");
     setFormNote("");
     setFormExpected("");
+    setFormTaxInclusive(false);
     setFormRows([{ ...emptyRow }]);
     setFormOpen(true);
   }
@@ -299,6 +317,7 @@ export default function PurchasesPage() {
     setFormPaid(fromCents(purchase.amount_paid));
     setFormNote(purchase.note || "");
     setFormExpected(toDateInput(purchase.expected_at));
+    setFormTaxInclusive(Boolean(purchase.tax_inclusive));
     setFormRows(
       purchase.items.map((item) => ({
         product_id: item.product_id,
@@ -330,6 +349,7 @@ export default function PurchasesPage() {
       amount_paid: toCents(formPaid),
       note: formNote,
       expected_at: toCalendarDate(formExpected),
+      tax_inclusive: formTaxInclusive,
       items: formRows.map((row) => ({
         product_id: row.product_id,
         quantity: Number(row.quantity || 0),
@@ -611,7 +631,15 @@ export default function PurchasesPage() {
                     <td className="px-5 py-4 text-muted">
                       {purchase.items?.length || 0} line{purchase.items?.length === 1 ? "" : "s"}
                     </td>
-                    <td className="px-5 py-4 text-right font-semibold">{formatMoney(purchase.total_amount)}</td>
+                    <td className="px-5 py-4 text-right">
+                      <span className="font-semibold">{formatMoney(purchase.total_amount)}</span>
+                      {purchase.tax_amount > 0 && (
+                        <span className="block text-[11px] text-subtle">VAT {formatMoney(purchase.tax_amount)}</span>
+                      )}
+                      {purchase.withholding_tax_amount > 0 && (
+                        <span className="block text-[11px] text-subtle">WHT {formatMoney(purchase.withholding_tax_amount)}</span>
+                      )}
+                    </td>
                     <td className="px-5 py-4 text-right">
                       <div className="flex flex-col items-end gap-1">
                         {statusBadge(purchase)}
@@ -769,11 +797,22 @@ export default function PurchasesPage() {
               <button type="button" className="btn-secondary" onClick={() => setFormRows([...formRows, { ...emptyRow }])}>
                 <Plus size={15} /> Add line
               </button>
+              <label className="mt-2 flex items-center gap-2 text-sm text-muted">
+                <input
+                  type="checkbox"
+                  checked={formTaxInclusive}
+                  onChange={(e) => setFormTaxInclusive(e.target.checked)}
+                />
+                Entered unit costs already include tax
+              </label>
             </div>
 
             <div className="flex flex-col gap-3 border-t border-border-subtle pt-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-muted">
-                Purchase total <strong className="ml-2 text-foreground">{formatMoney(formTotalCents)}</strong>
+                Purchase total <strong className="ml-2 text-foreground">{formatMoney(formTotals.gross)}</strong>
+                {formTotals.tax > 0 && (
+                  <span className="ml-2 text-xs text-subtle">(VAT {formatMoney(formTotals.tax)})</span>
+                )}
               </p>
               <div className="flex gap-2">
                 <button type="button" className="btn-secondary" onClick={() => setFormOpen(false)}>

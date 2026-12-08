@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/products"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -30,16 +31,20 @@ func (r *testRepository) Receive(uuid.UUID, uuid.UUID, []ReceiveItemInput, Inven
 func (r *testRepository) ListPaginated(uuid.UUID, int, int, *string, *uuid.UUID, *string, *string, *string) ([]Purchase, int64, error) {
 	return nil, 0, nil
 }
-func (r *testRepository) Update(uuid.UUID, uuid.UUID, uuid.UUID, int64, string, *time.Time, []PurchaseLineItem) (*Purchase, error) {
+func (r *testRepository) Update(uuid.UUID, uuid.UUID, uuid.UUID, int64, string, *time.Time, bool, int64, int64, int64, []PurchaseLineItem) (*Purchase, error) {
 	return nil, nil
 }
 func (r *testRepository) Delete(uuid.UUID, uuid.UUID) error { return nil }
-func (r *testRepository) CreateReorderDraft(uuid.UUID, uuid.UUID, []PurchaseLineItem, json.RawMessage) (*Purchase, error) {
+func (r *testRepository) CreateReorderDraft(uuid.UUID, uuid.UUID, []PurchaseLineItem, json.RawMessage, int64, int64, int64) (*Purchase, error) {
 	return nil, nil
 }
 func (r *testRepository) SuppliersWithOpenDraft(uuid.UUID) (map[uuid.UUID]bool, error) {
 	return nil, nil
 }
+func (r *testRepository) GetProductPricing(_, productID uuid.UUID) (products.Pricing, error) {
+	return products.Pricing{Name: "test product", Price: 0, CostPrice: 0}, nil
+}
+func (r *testRepository) DefaultWithholdingRate(uuid.UUID) (int64, error) { return 0, nil }
 
 func TestCreateCalculatesPurchaseTotal(t *testing.T) {
 	repo := &testRepository{}

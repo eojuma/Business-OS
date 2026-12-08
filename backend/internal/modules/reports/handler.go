@@ -1,6 +1,7 @@
 package reports
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -57,4 +58,40 @@ func (h *Handler) DailySales(c *gin.Context) {
 	}
 
 	response.Success(c, http.StatusOK, summaries)
+}
+
+// TaxSummary handles GET /reports/tax-summary with from/to (YYYY-MM-DD).
+func (h *Handler) TaxSummary(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+	input := TaxSummaryReportInput{BusinessID: businessID}
+	if fromStr := c.Query("from"); fromStr != "" {
+		from, err := time.Parse(dateFormat, fromStr)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid 'from' date, expected YYYY-MM-DD")
+			return
+		}
+		input.From = &from
+	}
+	if toStr := c.Query("to"); toStr != "" {
+		to, err := time.Parse(dateFormat, toStr)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "invalid 'to' date, expected YYYY-MM-DD")
+			return
+		}
+		input.To = &to
+	}
+	summary, err := h.service.TaxSummaryReport(input)
+	if err != nil {
+		if errors.Is(err, ErrInvalidDateRange) {
+			response.Error(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		response.Error(c, http.StatusInternalServerError, "failed to generate tax summary")
+		return
+	}
+	response.Success(c, http.StatusOK, summary)
 }

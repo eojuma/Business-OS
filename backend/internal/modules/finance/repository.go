@@ -22,6 +22,7 @@ type Repository interface {
 	ListExpenses(businessID uuid.UUID, from, to time.Time) ([]Expense, error)
 	DeleteExpense(id, businessID uuid.UUID) error
 	Summary(businessID uuid.UUID, from, to time.Time, locationID *uuid.UUID) (*Summary, error)
+	ForecastSources(businessID uuid.UUID, locationID *uuid.UUID, today time.Time, horizonDays int) (*ForecastSources, error)
 }
 
 type repository struct{ db *gorm.DB }

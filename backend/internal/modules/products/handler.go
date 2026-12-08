@@ -24,6 +24,7 @@ type createRequest struct {
 	Unit             string  `json:"unit" binding:"required"`
 	Price            int64   `json:"price" binding:"required"` // cents
 	SKU              string  `json:"sku"`
+	Barcode          string  `json:"barcode"`
 	SupplierID       *string `json:"supplier_id"`
 	ReorderPoint     *int64  `json:"reorder_point"`
 	ReorderQuantity  *int64  `json:"reorder_quantity"`
@@ -77,6 +78,7 @@ func (h *Handler) Create(c *gin.Context) {
 		Unit:             req.Unit,
 		Price:            req.Price,
 		SKU:              req.SKU,
+		Barcode:          req.Barcode,
 		SupplierID:       supplierID,
 		ReorderPoint:     req.ReorderPoint,
 		ReorderQuantity:  req.ReorderQuantity,
@@ -84,7 +86,7 @@ func (h *Handler) Create(c *gin.Context) {
 		PriceIncludesTax: req.PriceIncludesTax,
 	})
 	if err != nil {
-		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) || errors.Is(err, ErrTaxRateNotFound) {
+		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) || errors.Is(err, ErrTaxRateNotFound) || errors.Is(err, ErrDuplicateBarcode) {
 			response.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -143,6 +145,7 @@ type updateRequest struct {
 	Unit             *string `json:"unit"`
 	Price            *int64  `json:"price"`
 	SKU              *string `json:"sku"`
+	Barcode          *string `json:"barcode"`
 	SupplierID       *string `json:"supplier_id"`
 	ReorderPoint     *int64  `json:"reorder_point"`
 	ReorderQuantity  *int64  `json:"reorder_quantity"`
@@ -187,6 +190,7 @@ func (h *Handler) Update(c *gin.Context) {
 		Unit:             req.Unit,
 		Price:            req.Price,
 		SKU:              req.SKU,
+		Barcode:          req.Barcode,
 		SupplierID:       supplierID,
 		ReorderPoint:     req.ReorderPoint,
 		ReorderQuantity:  req.ReorderQuantity,
@@ -199,7 +203,7 @@ func (h *Handler) Update(c *gin.Context) {
 			response.Error(c, http.StatusNotFound, err.Error())
 			return
 		}
-		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) || errors.Is(err, ErrTaxRateNotFound) {
+		if errors.Is(err, ErrInvalidPrice) || errors.Is(err, ErrSupplierNotFound) || errors.Is(err, ErrInvalidReorderSetup) || errors.Is(err, ErrTaxRateNotFound) || errors.Is(err, ErrDuplicateBarcode) {
 			response.Error(c, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -229,4 +233,28 @@ func (h *Handler) Delete(c *gin.Context) {
 	}
 
 	response.Success(c, http.StatusOK, gin.H{"deleted": true})
+}
+
+// LookupByBarcode resolves a scanner value to one product.
+func (h *Handler) LookupByBarcode(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+	code := c.Query("code")
+	if code == "" {
+		response.Error(c, http.StatusBadRequest, "code is required")
+		return
+	}
+	p, err := h.service.LookupByBarcode(businessID, code)
+	if errors.Is(err, ErrBarcodeNotFound) {
+		response.Error(c, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "failed to look up barcode")
+		return
+	}
+	response.Success(c, http.StatusOK, p)
 }

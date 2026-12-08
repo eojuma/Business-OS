@@ -3,10 +3,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { PageHeader, formatMoney } from "@/components/app-shell";
+import { BarcodeScanInput } from "@/components/barcode-scan-input";
 import { QuotationsPanel } from "@/components/quotations-panel";
 import { ReturnsPanel } from "@/components/returns-panel";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
+import { addScannedSaleItem } from "@/lib/scan";
 import { computeTaxLine, formatTaxRate } from "@/lib/tax";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Minus, Plus, Printer, Search, Trash2 } from "lucide-react";
@@ -291,6 +293,13 @@ export default function SalesPage() {
       <form onSubmit={handleSubmit} className="grid gap-6 xl:grid-cols-[1.4fr_.6fr]">
         <section className="panel space-y-5 p-5">
           {formError && <p className="rounded-lg bg-danger-soft p-3 text-sm text-danger">{formError}</p>}
+
+          <div>
+            <label className="mb-1.5 block text-sm font-semibold">Scan a product</label>
+            <BarcodeScanInput
+              onProduct={(product) => setItems((prev) => addScannedSaleItem(prev, product.id))}
+            />
+          </div>
 
           <div>
             <label className="mb-1.5 block text-sm font-semibold">Find a product</label>

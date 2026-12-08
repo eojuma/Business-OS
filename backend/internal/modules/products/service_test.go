@@ -70,6 +70,24 @@ func (r *testRepository) GetPricing(businessID, productID uuid.UUID) (Pricing, e
 
 func (r *testRepository) ValidateTaxRate(uuid.UUID, uuid.UUID) (bool, error) { return true, nil }
 
+func (r *testRepository) FindByBarcode(businessID uuid.UUID, barcode string) (*Product, error) {
+	for _, p := range r.products {
+		if p.BusinessID == businessID && p.Barcode == barcode {
+			return p, nil
+		}
+	}
+	return nil, ErrBarcodeNotFound
+}
+
+func (r *testRepository) BarcodeExists(businessID uuid.UUID, barcode string, excludeID uuid.UUID) (bool, error) {
+	for _, p := range r.products {
+		if p.BusinessID == businessID && p.Barcode == barcode && p.ID != excludeID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (r *testRepository) UpdateCostPriceTx(tx *gorm.DB, businessID, productID uuid.UUID, costPrice int64) error {
 	p, ok := r.products[productID]
 	if !ok || p.BusinessID != businessID {
@@ -305,8 +323,8 @@ func TestCreateProductWithReorderSetup(t *testing.T) {
 
 	p, err := svc.Create(CreateInput{
 		BusinessID:      uuid.New(),
-		Name:            "Cement",
-		Unit:            "bag",
+		Name:            testProductCement,
+		Unit:            testUnitBag,
 		Price:           1000,
 		SupplierID:      &supplierID,
 		ReorderPoint:    &reorderPoint,
@@ -334,8 +352,8 @@ func TestCreateProductRejectsNegativeReorder(t *testing.T) {
 	negative := int64(-1)
 	if _, err := svc.Create(CreateInput{
 		BusinessID:   uuid.New(),
-		Name:         "Cement",
-		Unit:         "bag",
+		Name:         testProductCement,
+		Unit:         testUnitBag,
 		Price:        1000,
 		ReorderPoint: &negative,
 	}); err != ErrInvalidReorderSetup {
@@ -348,8 +366,8 @@ func TestCreateProductRejectsUnknownSupplier(t *testing.T) {
 	supplierID := uuid.New()
 	if _, err := svc.Create(CreateInput{
 		BusinessID: uuid.New(),
-		Name:       "Cement",
-		Unit:       "bag",
+		Name:       testProductCement,
+		Unit:       testUnitBag,
 		Price:      1000,
 		SupplierID: &supplierID,
 	}); err != ErrSupplierNotFound {
@@ -362,7 +380,7 @@ func TestUpdateProductReorderSettings(t *testing.T) {
 	businessID := uuid.New()
 	svc := NewService(repo, &fakeSupplierValidator{ok: true})
 
-	created, err := svc.Create(CreateInput{BusinessID: businessID, Name: "Cement", Unit: "bag", Price: 1000})
+	created, err := svc.Create(CreateInput{BusinessID: businessID, Name: testProductCement, Unit: testUnitBag, Price: 1000})
 	if err != nil {
 		t.Fatalf("Create failed: %v", err)
 	}
@@ -381,5 +399,37 @@ func TestUpdateProductReorderSettings(t *testing.T) {
 	}
 	if updated.ReorderPoint == nil || *updated.ReorderPoint != reorderPoint {
 		t.Fatalf("reorder_point = %v, want %d", updated.ReorderPoint, reorderPoint)
+	}
+}
+
+func TestCreateRejectsDuplicateBarcode(t *testing.T) {
+	repo := newTestRepository()
+	service := NewService(repo, nil)
+	businessID := uuid.New()
+	if _, err := service.Create(CreateInput{BusinessID: businessID, Name: "First", Unit: testUnitPiece, Barcode: "12345"}); err != nil {
+		t.Fatalf("first create: %v", err)
+	}
+	if _, err := service.Create(CreateInput{BusinessID: businessID, Name: "Second", Unit: testUnitPiece, Barcode: " 12345 "}); err != ErrDuplicateBarcode {
+		t.Fatalf("error = %v, want %v", err, ErrDuplicateBarcode)
+	}
+}
+
+func TestLookupByBarcodeIsTenantScoped(t *testing.T) {
+	repo := newTestRepository()
+	service := NewService(repo, nil)
+	businessID := uuid.New()
+	product, err := service.Create(CreateInput{BusinessID: businessID, Name: testProductCement, Unit: testUnitBag, Barcode: "BC-1"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	found, err := service.LookupByBarcode(businessID, " BC-1 ")
+	if err != nil || found.ID != product.ID {
+		t.Fatalf("lookup = %+v, %v", found, err)
+	}
+	if _, err := service.LookupByBarcode(uuid.New(), "BC-1"); err != ErrBarcodeNotFound {
+		t.Fatalf("cross-tenant error = %v, want %v", err, ErrBarcodeNotFound)
+	}
+	if _, err := service.LookupByBarcode(businessID, "missing"); err != ErrBarcodeNotFound {
+		t.Fatalf("missing error = %v, want %v", err, ErrBarcodeNotFound)
 	}
 }

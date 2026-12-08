@@ -2,6 +2,7 @@ package products
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -388,5 +389,46 @@ func TestProductNameIndex(t *testing.T) {
 	}
 	if elapsed > 1*time.Second {
 		t.Logf("List took %v (may need index optimization)", elapsed)
+	}
+}
+
+func TestRepositoryBarcodeUniquePerBusiness(t *testing.T) {
+	db, businessID := setupTestDB(t)
+	repo := NewRepository(db)
+	first := &Product{BusinessID: businessID, Name: "First", Unit: testUnitPiece, Barcode: testBarcode}
+	if err := repo.Create(first); err != nil {
+		t.Fatalf("create first: %v", err)
+	}
+	duplicate := &Product{BusinessID: businessID, Name: "Duplicate", Unit: testUnitPiece, Barcode: testBarcode}
+	if err := repo.Create(duplicate); err == nil {
+		t.Fatal("expected duplicate barcode to fail")
+	}
+
+	otherBusiness := business.Business{ID: uuid.New(), Name: "Other barcode business"}
+	if err := db.Create(&otherBusiness).Error; err != nil {
+		t.Fatalf("create other business: %v", err)
+	}
+	other := &Product{BusinessID: otherBusiness.ID, Name: "Other", Unit: testUnitPiece, Barcode: testBarcode}
+	if err := repo.Create(other); err != nil {
+		t.Fatalf("same barcode in another business should be allowed: %v", err)
+	}
+}
+
+func TestRepositoryFindByBarcode(t *testing.T) {
+	db, businessID := setupTestDB(t)
+	repo := NewRepository(db)
+	product := &Product{BusinessID: businessID, Name: "Scanned", Unit: testUnitPiece, Barcode: "QR-42"}
+	if err := repo.Create(product); err != nil {
+		t.Fatalf("create product: %v", err)
+	}
+	found, err := repo.FindByBarcode(businessID, "QR-42")
+	if err != nil {
+		t.Fatalf("FindByBarcode failed: %v", err)
+	}
+	if found.ID != product.ID {
+		t.Fatalf("found %s, want %s", found.ID, product.ID)
+	}
+	if _, err := repo.FindByBarcode(businessID, "missing"); !errors.Is(err, ErrBarcodeNotFound) {
+		t.Fatalf("missing error = %v, want %v", err, ErrBarcodeNotFound)
 	}
 }

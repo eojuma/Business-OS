@@ -18,6 +18,8 @@ type Repository interface {
 	List(businessID uuid.UUID, includeArchived bool) ([]Supplier, error)
 	ListPaginated(businessID uuid.UUID, page, limit int, search string, includeArchived bool) ([]Supplier, int64, error)
 	GetAging(ctx context.Context, businessID uuid.UUID, asOf time.Time) ([]AgingSupplier, error)
+	GetScorecardData(ctx context.Context, businessID, supplierID uuid.UUID, from, to time.Time) (*ScorecardData, error)
+	UpdateQuality(id, businessID uuid.UUID, rating *int, note string) (*Supplier, error)
 	Update(*Supplier) error
 	Delete(id, businessID uuid.UUID) error
 	Restore(id, businessID uuid.UUID) error
@@ -73,6 +75,137 @@ func (r *repository) GetAging(ctx context.Context, businessID uuid.UUID, asOf ti
 		) AS aged
 		ORDER BY name, id`, asOf.UTC(), businessID).Scan(&rows).Error
 	return rows, err
+}
+
+// GetScorecardData reads every scorecard aggregate from one consistent
+// snapshot. Dates are bucketed in UTC so results do not depend on the database
+// session time zone.
+func (r *repository) GetScorecardData(ctx context.Context, businessID, supplierID uuid.UUID, from, to time.Time) (*ScorecardData, error) {
+	data := &ScorecardData{}
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Raw(`
+			SELECT
+				COUNT(*) AS evaluated,
+				COUNT(*) FILTER (
+					WHERE (received_at AT TIME ZONE 'UTC')::date
+						<= (expected_at AT TIME ZONE 'UTC')::date
+				) AS on_time,
+				COUNT(*) FILTER (
+					WHERE (received_at AT TIME ZONE 'UTC')::date
+						> (expected_at AT TIME ZONE 'UTC')::date
+				) AS late,
+				COALESCE(SUM(GREATEST(0,
+					((received_at AT TIME ZONE 'UTC')::date
+						- (expected_at AT TIME ZONE 'UTC')::date)
+				)), 0) AS days_late
+			FROM purchases
+			WHERE business_id = ? AND supplier_id = ?
+				AND status = 'received'
+				AND expected_at IS NOT NULL
+				AND received_at IS NOT NULL
+				AND received_at >= ? AND received_at < ?`,
+			businessID, supplierID, from, to,
+		).Scan(&data.Delivery).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Raw(`
+			SELECT COUNT(*)
+			FROM purchases
+			WHERE business_id = ? AND supplier_id = ?
+				AND status <> 'received'
+				AND expected_at IS NOT NULL
+				AND (expected_at AT TIME ZONE 'UTC')::date
+					< (? AT TIME ZONE 'UTC')::date`,
+			businessID, supplierID, to,
+		).Row().Scan(&data.Delivery.Pending); err != nil {
+			return err
+		}
+
+		if err := tx.Raw(`
+			SELECT li.product_id, p.name AS product_name,
+				CASE WHEN li.net_unit_cost > 0 THEN li.net_unit_cost ELSE li.unit_cost END AS unit_cost,
+				li.received_qty AS quantity,
+				pu.created_at AS purchased_at
+			FROM purchase_line_items li
+			JOIN purchases pu ON pu.id = li.purchase_id
+			JOIN products p ON p.id = li.product_id
+			WHERE pu.business_id = ? AND pu.supplier_id = ?
+				AND pu.created_at >= ? AND pu.created_at < ?
+				AND li.received_qty > 0
+			ORDER BY p.name, pu.created_at, li.created_at, li.id`,
+			businessID, supplierID, from, to,
+		).Scan(&data.PriceLines).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Raw(`
+			SELECT
+				COALESCE(SUM(li.quantity), 0) AS ordered_units,
+				COALESCE(SUM(li.discrepancy_qty), 0) AS rejected_units
+			FROM purchase_line_items li
+			JOIN purchases pu ON pu.id = li.purchase_id
+			WHERE pu.business_id = ? AND pu.supplier_id = ?
+				AND pu.status = 'received'
+				AND pu.received_at >= ? AND pu.received_at < ?`,
+			businessID, supplierID, from, to,
+		).Scan(&data.Quality).Error; err != nil {
+			return err
+		}
+
+		if err := tx.Raw(`
+			SELECT date_trunc('month', received_at AT TIME ZONE 'UTC')::date AS month,
+				COUNT(*) AS delivered,
+				COUNT(*) FILTER (
+					WHERE (received_at AT TIME ZONE 'UTC')::date
+						<= (expected_at AT TIME ZONE 'UTC')::date
+				) AS on_time
+			FROM purchases
+			WHERE business_id = ? AND supplier_id = ?
+				AND status = 'received'
+				AND expected_at IS NOT NULL
+				AND received_at >= ? AND received_at < ?
+			GROUP BY 1
+			ORDER BY 1`,
+			businessID, supplierID, from, to,
+		).Scan(&data.DeliveryTrends).Error; err != nil {
+			return err
+		}
+
+		return tx.Raw(`
+			SELECT date_trunc('month', pu.received_at AT TIME ZONE 'UTC')::date AS month,
+				COALESCE(SUM(li.quantity), 0) AS ordered_units,
+				COALESCE(SUM(li.discrepancy_qty), 0) AS rejected_units
+			FROM purchase_line_items li
+			JOIN purchases pu ON pu.id = li.purchase_id
+			WHERE pu.business_id = ? AND pu.supplier_id = ?
+				AND pu.status = 'received'
+				AND pu.received_at >= ? AND pu.received_at < ?
+			GROUP BY 1
+			ORDER BY 1`,
+			businessID, supplierID, from, to,
+		).Scan(&data.QualityTrends).Error
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (r *repository) UpdateQuality(id, businessID uuid.UUID, rating *int, note string) (*Supplier, error) {
+	result := r.db.Model(&Supplier{}).
+		Where("id = ? AND business_id = ?", id, businessID).
+		Updates(map[string]interface{}{
+			"quality_rating": rating,
+			"quality_note":   strings.TrimSpace(note),
+		})
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return nil, ErrSupplierNotFound
+	}
+	return r.FindByID(id, businessID)
 }
 
 // paginatedOffset converts a page and page size into a SQL offset. It reports

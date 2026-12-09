@@ -14,6 +14,8 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	group.GET("/aging", handler.GetAging)
 	group.GET("/:id", handler.Get)
 	group.PATCH("/:id", handler.Update)
+	group.GET("/:id/scorecard", handler.GetScorecard)
+	group.PATCH("/:id/quality", handler.UpdateQuality)
 	group.DELETE("/:id", handler.Delete)
 	group.POST("/:id/restore", handler.Restore)
 	group.POST("/:id/payments", handler.RecordPayment)

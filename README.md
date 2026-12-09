@@ -40,8 +40,8 @@ The backend is a Go modular monolith (Gin + GORM + PostgreSQL + Redis). The fron
 | Inventory | Yes | Yes | Stock levels and an append-only movement ledger, written transactionally |
 | Sales | Yes | Yes | Multi-line sales, stock decrement, customer credit charge in one transaction |
 | Customers | Yes | Yes | Profiles, credit limits, balance tracking |
-| Suppliers | Yes | Yes | Profiles, payment terms and due dates, outstanding balances, payments, archive/restore, aging report |
-| Purchases | Yes | Yes | Draft purchase orders, sequential PO numbers, partial receiving, supplier debt updates |
+| Suppliers | Yes | Yes | Profiles, payment terms and due dates, outstanding balances, payments, archive/restore, aging report, performance scorecard |
+| Purchases | Yes | Yes | Draft purchase orders, sequential PO numbers, partial receiving with rejected-unit capture, supplier debt updates |
 | Finance | Yes | Yes | Expenses, profit, cash flow, date-filtered summaries |
 | Reports | Yes | Yes | Daily sales and period aggregates computed in SQL |
 | Analytics | Yes | Yes | Overview, top-profit and slow-moving products |
@@ -56,6 +56,39 @@ Open **Suppliers → Aging** to view current outstanding balances in the current
 `GET /api/v1/suppliers/aging` accepts an optional RFC3339 `as_of` timestamp (defaults to now). The normal `{ success, data }` response contains `as_of`, arrays named `current`, `days_1_30`, `days_31_60`, `days_61_90`, `days_90_plus`, and `totals` with the same bucket keys. Entries contain `id`, `name`, `outstanding_balance` in integer minor units, nullable `due_date`, and `days_overdue`. Empty buckets are arrays with zero totals; invalid timestamps return 400.
 
 The report includes active suppliers with positive balances for the authenticated business. It ages **current balances** using each supplier's saved due date and UTC calendar days, rather than reconstructing historical balances or allocating debt per invoice. Missing, future, and same-day due dates are current; day 90 belongs to `days_61_90` and day 91 starts `days_90_plus`.
+
+### Supplier performance
+
+Open a supplier from **Suppliers → Aging** to see its six-month scorecard. The
+scorecard combines three signals, each scored as a percentage:
+
+- **On-time delivery** compares each received purchase's UTC receipt date with
+  its expected date. Same-day and earlier receipts are on time. The card also
+  shows the average days late and the number of overdue open purchases.
+- **Price stability** uses the received net unit cost for each product, falling
+  back to the unit cost when no net cost is stored. It is `100` minus the
+  quantity-weighted average absolute change between consecutive receipts, so a
+  stable supplier approaches 100. A product needs at least two receipts to
+  contribute.
+- **Quality** averages the supplier's manual rating (1–5, normalized to 0–100)
+  with receipt accuracy: received units divided by ordered units after rejected
+  units are excluded. Either component can stand alone.
+
+The overall score weights delivery at 40%, price at 30%, and quality at 30%.
+Missing components are dropped and the remaining weights are renormalized, so
+new suppliers are not penalized for data they have not generated yet. Grades
+map as A ≥ 85, B ≥ 70, C ≥ 55, and D below 55. The detail page also shows a
+monthly trend table for delivery and receipt accuracy.
+
+`GET /api/v1/suppliers/:id/scorecard?months=6` returns the scorecard. `months`
+defaults to 6 and must be between 1 and 24. `PATCH /api/v1/suppliers/:id/quality`
+accepts `{ "rating": 1..5, "note": "..." }`; a rating of `0` clears the manual
+rating. Both endpoints use the normal `{ success, data }` envelope.
+
+During receiving, enter good units in **Receive** and damaged or rejected units
+in **Rejected**. Rejected units close the line without entering stock and are
+not charged to the supplier. They remain visible on the purchase and drive the
+quality score.
 
 ---
 

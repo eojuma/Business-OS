@@ -697,6 +697,12 @@ func (m *mockSuppliersService) ListPaginated(uuid.UUID, int, int, string, bool) 
 func (m *mockSuppliersService) GetAging(context.Context, uuid.UUID, time.Time) (*suppliers.AgingReport, error) {
 	return nil, nil
 }
+func (m *mockSuppliersService) GetScorecard(context.Context, uuid.UUID, uuid.UUID, int, time.Time) (*suppliers.SupplierScorecard, error) {
+	return nil, nil
+}
+func (m *mockSuppliersService) UpdateQuality(uuid.UUID, uuid.UUID, int, string) (*suppliers.Supplier, error) {
+	return nil, nil
+}
 func (m *mockSuppliersService) Update(uuid.UUID, uuid.UUID, suppliers.UpdateInput) (*suppliers.Supplier, error) {
 	return nil, nil
 }

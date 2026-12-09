@@ -93,6 +93,8 @@ var routePermissions = map[string]Permission{
 	"GET /api/v1/suppliers/aging":                      SupplierRead,
 	"GET /api/v1/suppliers/:id":                        SupplierRead,
 	"PATCH /api/v1/suppliers/:id":                      SupplierManage,
+	"GET /api/v1/suppliers/:id/scorecard":              SupplierRead,
+	"PATCH /api/v1/suppliers/:id/quality":              SupplierManage,
 	"DELETE /api/v1/suppliers/:id":                     SupplierDelete,
 	"POST /api/v1/suppliers/:id/restore":               SupplierManage,
 	"POST /api/v1/suppliers/:id/payments":              SupplierPayment,

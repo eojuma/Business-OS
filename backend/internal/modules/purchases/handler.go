@@ -38,9 +38,10 @@ type createRequest struct {
 	Items        []itemRequest `json:"items" binding:"required,min=1,dive"`
 }
 type receiveItemRequest struct {
-	ItemID      string `json:"item_id"`
-	ProductID   string `json:"product_id"`
-	ReceivedQty int64  `json:"received_qty" binding:"required"`
+	ItemID         string `json:"item_id"`
+	ProductID      string `json:"product_id"`
+	ReceivedQty    int64  `json:"received_qty"`
+	DiscrepancyQty int64  `json:"discrepancy_qty"`
 }
 type receiveRequest struct {
 	Items []receiveItemRequest `json:"items" binding:"omitempty,dive"`
@@ -213,7 +214,7 @@ func (h *Handler) Receive(c *gin.Context) {
 	}
 	items := make([]ReceiveItemInput, 0, len(req.Items))
 	for _, item := range req.Items {
-		input := ReceiveItemInput{ReceivedQty: item.ReceivedQty}
+		input := ReceiveItemInput{ReceivedQty: item.ReceivedQty, DiscrepancyQty: item.DiscrepancyQty}
 		if item.ItemID != "" {
 			itemID, err := uuid.Parse(item.ItemID)
 			if err != nil {

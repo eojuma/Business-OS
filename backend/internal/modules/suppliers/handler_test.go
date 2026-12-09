@@ -122,3 +122,116 @@ func TestAgingRoutePrecedesSupplierID(t *testing.T) {
 		t.Fatalf("aging path did not reach aging handler: %d %s", response.Code, response.Body.String())
 	}
 }
+
+func scorecardTestRouter(repo Repository, businessID uuid.UUID) *gin.Engine {
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set(middleware.ContextBusinessIDKey, businessID.String()) })
+	handler := NewHandler(NewService(repo))
+	router.GET("/suppliers/:id/scorecard", handler.GetScorecard)
+	router.PATCH("/suppliers/:id/quality", handler.UpdateQuality)
+	return router
+}
+
+func TestScorecardHandlerReturnsScorecard(t *testing.T) {
+	businessID := uuid.New()
+	supplierID := uuid.New()
+	repo := newTestRepository()
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme Supply"}
+	repo.scorecard = &ScorecardData{
+		Delivery: DeliveryMetrics{Evaluated: 2, OnTime: 2},
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/suppliers/"+supplierID.String()+"/scorecard?months=3", nil)
+	recorder := httptest.NewRecorder()
+	scorecardTestRouter(repo, businessID).ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	var body struct {
+		Data SupplierScorecard `json:"data"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body.Data.Period.Months != 3 {
+		t.Fatalf("months = %d, want 3", body.Data.Period.Months)
+	}
+	if body.Data.Delivery.OnTimeRate == nil || *body.Data.Delivery.OnTimeRate != 100 {
+		t.Fatalf("on-time rate = %v, want 100", body.Data.Delivery.OnTimeRate)
+	}
+}
+
+func TestScorecardHandlerValidatesMonths(t *testing.T) {
+	businessID := uuid.New()
+	supplierID := uuid.New()
+	repo := newTestRepository()
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme Supply"}
+	router := scorecardTestRouter(repo, businessID)
+
+	for _, query := range []string{"?months=abc", "?months=0", "?months=25"} {
+		request := httptest.NewRequest(http.MethodGet, "/suppliers/"+supplierID.String()+"/scorecard"+query, nil)
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("query %q: status = %d, want 400: %s", query, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/suppliers/"+uuid.New().String()+"/scorecard", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNotFound {
+		t.Fatalf("missing supplier status = %d, want 404", recorder.Code)
+	}
+}
+
+func TestQualityHandlerStoresAndClearsRating(t *testing.T) {
+	businessID := uuid.New()
+	supplierID := uuid.New()
+	repo := newTestRepository()
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme Supply"}
+	router := scorecardTestRouter(repo, businessID)
+
+	body := strings.NewReader(`{"rating":4,"note":"Good batches"}`)
+	request := httptest.NewRequest(http.MethodPatch, "/suppliers/"+supplierID.String()+"/quality", body)
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if repo.suppliers[supplierID].QualityRating == nil || *repo.suppliers[supplierID].QualityRating != 4 {
+		t.Fatalf("rating = %v, want 4", repo.suppliers[supplierID].QualityRating)
+	}
+
+	body = strings.NewReader(`{"rating":0,"note":""}`)
+	request = httptest.NewRequest(http.MethodPatch, "/suppliers/"+supplierID.String()+"/quality", body)
+	request.Header.Set("Content-Type", "application/json")
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("clear status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if repo.suppliers[supplierID].QualityRating != nil {
+		t.Fatalf("rating = %v, want nil", repo.suppliers[supplierID].QualityRating)
+	}
+}
+
+func TestQualityHandlerValidatesRating(t *testing.T) {
+	businessID := uuid.New()
+	supplierID := uuid.New()
+	repo := newTestRepository()
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme Supply"}
+	router := scorecardTestRouter(repo, businessID)
+
+	for _, payload := range []string{`{}`, `{"rating":6}`, `{"rating":-1}`} {
+		request := httptest.NewRequest(http.MethodPatch, "/suppliers/"+supplierID.String()+"/quality", strings.NewReader(payload))
+		request.Header.Set("Content-Type", "application/json")
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("payload %s: status = %d, want 400: %s", payload, recorder.Code, recorder.Body.String())
+		}
+	}
+}

@@ -8,6 +8,12 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- Supplier performance scorecard: on-time delivery, quantity-weighted price
+  stability, manual and receipt-accuracy quality scoring, a weighted overall
+  grade, monthly trends, and a supplier-detail view. Receiving now captures
+  rejected or damaged units, which close the line without entering stock or
+  charging the supplier.
+
 - Cash flow forecast for the next 30/60/90 days using open receivables, due
   payables and historical recurring expenses, with assumptions, confidence
   notes, chart and summary table.

@@ -18,6 +18,7 @@ type testRepository struct {
 	suppliers map[uuid.UUID]*Supplier
 	payments  map[uuid.UUID][]Payment
 	getAging  func(uuid.UUID, time.Time) ([]AgingSupplier, error)
+	scorecard *ScorecardData
 }
 
 func (r *testRepository) GetAging(_ context.Context, businessID uuid.UUID, asOf time.Time) ([]AgingSupplier, error) {
@@ -259,6 +260,26 @@ func (r *testRepository) SetPaymentDueDateTx(_ *gorm.DB, id, businessID uuid.UUI
 		s.LastReceivedAt = &receivedAt
 	}
 	return &dueDate, nil
+}
+
+func (r *testRepository) GetScorecardData(_ context.Context, businessID, supplierID uuid.UUID, _, _ time.Time) (*ScorecardData, error) {
+	if s, ok := r.suppliers[supplierID]; !ok || s.BusinessID != businessID {
+		return nil, ErrSupplierNotFound
+	}
+	if r.scorecard != nil {
+		return r.scorecard, nil
+	}
+	return &ScorecardData{}, nil
+}
+
+func (r *testRepository) UpdateQuality(id, businessID uuid.UUID, rating *int, note string) (*Supplier, error) {
+	s, ok := r.suppliers[id]
+	if !ok || s.BusinessID != businessID || s.DeletedAt.Valid {
+		return nil, ErrSupplierNotFound
+	}
+	s.QualityRating = rating
+	s.QualityNote = note
+	return s, nil
 }
 
 func TestCreateSupplier(t *testing.T) {
@@ -714,5 +735,167 @@ func TestSetPaymentDueDateSupplierNotFound(t *testing.T) {
 	_, err := repo.SetPaymentDueDateTx(nil, uuid.New(), uuid.New(), time.Now())
 	if err != ErrSupplierNotFound {
 		t.Fatalf("expected ErrSupplierNotFound, got %v", err)
+	}
+}
+
+func TestGetScorecardCombinesAvailableMetrics(t *testing.T) {
+	businessID := uuid.New()
+	supplierID := uuid.New()
+	repo := newTestRepository()
+	rating := 4
+	repo.suppliers[supplierID] = &Supplier{
+		ID: supplierID, BusinessID: businessID, Name: "Acme Supply",
+		QualityRating: &rating, QualityNote: "Reliable packaging",
+	}
+	productA, productB := uuid.New(), uuid.New()
+	repo.scorecard = &ScorecardData{
+		Delivery: DeliveryMetrics{Evaluated: 4, OnTime: 3, Late: 1, DaysLate: 2, Pending: 1},
+		PriceLines: []PriceLine{
+			{ProductID: productA, ProductName: "Coffee", UnitCost: 100, Quantity: 10, PurchasedAt: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)},
+			{ProductID: productA, ProductName: "Coffee", UnitCost: 110, Quantity: 10, PurchasedAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+			{ProductID: productB, ProductName: "Sugar", UnitCost: 50, Quantity: 4, PurchasedAt: time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)},
+		},
+		Quality: QualityMetrics{OrderedUnits: 10, RejectedUnits: 1},
+		DeliveryTrends: []DeliveryTrendRow{
+			{Month: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), Delivered: 4, OnTime: 3},
+		},
+		QualityTrends: []QualityTrendRow{
+			{Month: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC), OrderedUnits: 10, RejectedUnits: 1},
+		},
+	}
+
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	card, err := NewService(repo).GetScorecard(context.Background(), businessID, supplierID, 6, now)
+	if err != nil {
+		t.Fatalf("GetScorecard: %v", err)
+	}
+
+	if card.SupplierName != "Acme Supply" || card.Period.Months != 6 {
+		t.Fatalf("unexpected scorecard header: %+v", card)
+	}
+	wantFrom := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	if !card.Period.From.Equal(wantFrom) || !card.Period.To.Equal(now) {
+		t.Fatalf("period = %v..%v, want %v..%v", card.Period.From, card.Period.To, wantFrom, now)
+	}
+
+	if card.Delivery.OnTimeRate == nil || *card.Delivery.OnTimeRate != 75 {
+		t.Fatalf("on-time rate = %v, want 75", card.Delivery.OnTimeRate)
+	}
+	if card.Delivery.AverageDaysLate != 2 {
+		t.Fatalf("average days late = %v, want 2", card.Delivery.AverageDaysLate)
+	}
+	if card.Delivery.Pending != 1 {
+		t.Fatalf("pending = %d, want 1", card.Delivery.Pending)
+	}
+
+	if card.Price.StabilityScore == nil || *card.Price.StabilityScore != 90 {
+		t.Fatalf("stability score = %v, want 90", card.Price.StabilityScore)
+	}
+	if len(card.Price.Products) != 2 {
+		t.Fatalf("price products = %d, want 2", len(card.Price.Products))
+	}
+	coffee := card.Price.Products[0]
+	if coffee.AverageCost != 105 || coffee.LastCost != 110 || coffee.MinCost != 100 || coffee.MaxCost != 110 {
+		t.Fatalf("coffee aggregate = %+v", coffee)
+	}
+	if coffee.VariancePct == nil || *coffee.VariancePct != 10 {
+		t.Fatalf("coffee variance = %v, want 10", coffee.VariancePct)
+	}
+
+	if card.Quality.ManualRating == nil || *card.Quality.ManualRating != 4 {
+		t.Fatalf("manual rating = %v, want 4", card.Quality.ManualRating)
+	}
+	if card.Quality.AccuracyRate == nil || *card.Quality.AccuracyRate != 90 {
+		t.Fatalf("accuracy rate = %v, want 90", card.Quality.AccuracyRate)
+	}
+	if card.Quality.Score == nil || *card.Quality.Score != 82.5 {
+		t.Fatalf("quality score = %v, want 82.5", card.Quality.Score)
+	}
+
+	if card.OverallScore == nil || *card.OverallScore != 81.8 {
+		t.Fatalf("overall score = %v, want 81.8", card.OverallScore)
+	}
+	if card.Grade != "B" {
+		t.Fatalf("grade = %q, want B", card.Grade)
+	}
+	if len(card.Trends) != 6 {
+		t.Fatalf("trends = %d, want 6 months", len(card.Trends))
+	}
+	last := card.Trends[len(card.Trends)-1]
+	if last.Month != "2026-11" || last.OnTimeRate == nil || *last.OnTimeRate != 75 {
+		t.Fatalf("last trend = %+v, want 2026-11 at 75", last)
+	}
+	if last.AccuracyRate == nil || *last.AccuracyRate != 90 {
+		t.Fatalf("last trend accuracy = %v, want 90", last.AccuracyRate)
+	}
+}
+
+func TestGetScorecardHandlesMissingData(t *testing.T) {
+	businessID := uuid.New()
+	supplierID := uuid.New()
+	repo := newTestRepository()
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "New Supplier"}
+
+	card, err := NewService(repo).GetScorecard(context.Background(), businessID, supplierID, 6, time.Now())
+	if err != nil {
+		t.Fatalf("GetScorecard: %v", err)
+	}
+	if card.Delivery.OnTimeRate != nil || card.Price.StabilityScore != nil || card.Quality.Score != nil || card.OverallScore != nil {
+		t.Fatalf("scores should be nil without data: %+v", card)
+	}
+	if card.Grade != "" {
+		t.Fatalf("grade = %q, want empty", card.Grade)
+	}
+}
+
+func TestGetScorecardValidatesRange(t *testing.T) {
+	businessID := uuid.New()
+	supplierID := uuid.New()
+	repo := newTestRepository()
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme"}
+	service := NewService(repo)
+
+	for _, months := range []int{0, -1, 25} {
+		if _, err := service.GetScorecard(context.Background(), businessID, supplierID, months, time.Now()); err != ErrInvalidScorecardRange {
+			t.Fatalf("months %d: error = %v, want %v", months, err, ErrInvalidScorecardRange)
+		}
+	}
+
+	otherSupplier := uuid.New()
+	if _, err := service.GetScorecard(context.Background(), businessID, otherSupplier, 6, time.Now()); err != ErrSupplierNotFound {
+		t.Fatalf("missing supplier error = %v, want %v", err, ErrSupplierNotFound)
+	}
+}
+
+func TestUpdateQualityStoresAndClearsRating(t *testing.T) {
+	businessID := uuid.New()
+	supplierID := uuid.New()
+	repo := newTestRepository()
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme"}
+	service := NewService(repo)
+
+	updated, err := service.UpdateQuality(supplierID, businessID, 5, "  Excellent batch consistency  ")
+	if err != nil {
+		t.Fatalf("UpdateQuality: %v", err)
+	}
+	if updated.QualityRating == nil || *updated.QualityRating != 5 {
+		t.Fatalf("rating = %v, want 5", updated.QualityRating)
+	}
+	if updated.QualityNote != "Excellent batch consistency" {
+		t.Fatalf("note = %q, want trimmed note", updated.QualityNote)
+	}
+
+	cleared, err := service.UpdateQuality(supplierID, businessID, 0, "")
+	if err != nil {
+		t.Fatalf("clear quality: %v", err)
+	}
+	if cleared.QualityRating != nil {
+		t.Fatalf("rating = %v, want nil", cleared.QualityRating)
+	}
+
+	for _, rating := range []int{-1, 6} {
+		if _, err := service.UpdateQuality(supplierID, businessID, rating, ""); err != ErrInvalidQualityRating {
+			t.Fatalf("rating %d: error = %v, want %v", rating, err, ErrInvalidQualityRating)
+		}
 	}
 }

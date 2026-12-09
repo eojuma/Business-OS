@@ -35,6 +35,10 @@ type paymentRequest struct {
 	Amount int64  `json:"amount" binding:"required"`
 	Note   string `json:"note"`
 }
+type qualityRequest struct {
+	Rating *int   `json:"rating"`
+	Note   string `json:"note"`
+}
 
 func businessAndID(c *gin.Context) (uuid.UUID, uuid.UUID, bool) {
 	businessID, err := middleware.CurrentBusinessID(c)
@@ -283,6 +287,65 @@ func (h *Handler) RecordPayment(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusOK, item)
+}
+
+// GetScorecard returns the delivery, price, and quality scorecard for a
+// supplier over a rolling window of whole months, ending with the current one.
+func (h *Handler) GetScorecard(c *gin.Context) {
+	businessID, id, ok := businessAndID(c)
+	if !ok {
+		return
+	}
+	months := 6
+	if raw := strings.TrimSpace(c.Query("months")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, ErrInvalidScorecardRange.Error())
+			return
+		}
+		months = parsed
+	}
+
+	card, err := h.service.GetScorecard(c.Request.Context(), businessID, id, months, time.Now().UTC())
+	switch {
+	case errors.Is(err, ErrSupplierNotFound):
+		response.Error(c, http.StatusNotFound, err.Error())
+	case errors.Is(err, ErrInvalidScorecardRange):
+		response.Error(c, http.StatusBadRequest, err.Error())
+	case err != nil:
+		response.Error(c, http.StatusInternalServerError, "failed to load supplier scorecard")
+	default:
+		response.Success(c, http.StatusOK, card)
+	}
+}
+
+// UpdateQuality stores the manual quality rating. A rating of zero clears it.
+func (h *Handler) UpdateQuality(c *gin.Context) {
+	businessID, id, ok := businessAndID(c)
+	if !ok {
+		return
+	}
+	var req qualityRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Rating == nil {
+		response.Error(c, http.StatusBadRequest, ErrInvalidQualityRating.Error())
+		return
+	}
+
+	item, err := h.service.UpdateQuality(id, businessID, *req.Rating, req.Note)
+	switch {
+	case errors.Is(err, ErrInvalidQualityRating):
+		response.Error(c, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrSupplierNotFound):
+		response.Error(c, http.StatusNotFound, err.Error())
+	case err != nil:
+		response.Error(c, http.StatusInternalServerError, "failed to update supplier quality")
+	default:
+		response.Success(c, http.StatusOK, item)
+	}
 }
 
 func (h *Handler) ListPayments(c *gin.Context) {

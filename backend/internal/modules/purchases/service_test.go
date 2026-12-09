@@ -157,8 +157,8 @@ func TestReceivePlanAllRemaining(t *testing.T) {
 		t.Fatalf("receivePlan failed: %v", err)
 	}
 	// productB is fully received, so only productA remains.
-	if len(plan) != 1 || plan[0] != 3 {
-		t.Fatalf("plan = %v, want {0:3}", plan)
+	if len(plan) != 1 || plan[0].Received != 3 || plan[0].Discrepancy != 0 {
+		t.Fatalf("plan = %v, want {0: received 3}", plan)
 	}
 }
 
@@ -176,8 +176,8 @@ func TestReceivePlanRequestedQuantities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("receivePlan failed: %v", err)
 	}
-	if plan[0] != 1 || plan[1] != 4 {
-		t.Fatalf("plan = %v, want {0:1, 1:4}", plan)
+	if plan[0].Received != 1 || plan[1].Received != 4 {
+		t.Fatalf("plan = %v, want {0: received 1, 1: received 4}", plan)
 	}
 }
 
@@ -193,8 +193,8 @@ func TestReceivePlanDistributesAcrossDuplicateProductLines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("receivePlan failed: %v", err)
 	}
-	if plan[0] != 2 || plan[1] != 2 {
-		t.Fatalf("plan = %v, want {0:2, 1:2}", plan)
+	if plan[0].Received != 2 || plan[1].Received != 2 {
+		t.Fatalf("plan = %v, want {0: received 2, 1: received 2}", plan)
 	}
 
 	// Once the first line is complete, quantity comes from the next line.
@@ -203,8 +203,8 @@ func TestReceivePlanDistributesAcrossDuplicateProductLines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("receivePlan failed: %v", err)
 	}
-	if plan[1] != 2 {
-		t.Fatalf("plan = %v, want {1:2}", plan)
+	if plan[1].Received != 2 {
+		t.Fatalf("plan = %v, want {1: received 2}", plan)
 	}
 
 	// More than both lines can supply is rejected.
@@ -226,8 +226,8 @@ func TestReceivePlanReceivesByLineItemID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("receivePlan failed: %v", err)
 	}
-	if len(plan) != 1 || plan[1] != 3 {
-		t.Fatalf("plan = %v, want {1:3}", plan)
+	if len(plan) != 1 || plan[1].Received != 3 {
+		t.Fatalf("plan = %v, want {1: received 3}", plan)
 	}
 
 	// An unknown line, a duplicate line and an over-receipt are all rejected.
@@ -266,8 +266,8 @@ func TestReceivePlanCapsMixedItemAndProductRequests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("receivePlan failed: %v", err)
 	}
-	if plan[0] != 5 {
-		t.Fatalf("plan = %v, want {0:5}", plan)
+	if plan[0].Received != 5 {
+		t.Fatalf("plan = %v, want {0: received 5}", plan)
 	}
 }
 
@@ -290,6 +290,45 @@ func TestReceivePlanRejectsNonPositiveQuantity(t *testing.T) {
 		if err != ErrInvalidReceiveQuantity {
 			t.Fatalf("quantity %d: error = %v, want %v", quantity, err, ErrInvalidReceiveQuantity)
 		}
+	}
+	for _, discrepancy := range []int64{-1} {
+		_, err := receivePlan(items, []ReceiveItemInput{{ProductID: productA, DiscrepancyQty: discrepancy}})
+		if err != ErrInvalidReceiveQuantity {
+			t.Fatalf("discrepancy %d: error = %v, want %v", discrepancy, err, ErrInvalidReceiveQuantity)
+		}
+	}
+}
+
+func TestReceivePlanRecordsRejectedQuantities(t *testing.T) {
+	product := uuid.New()
+	itemID := uuid.New()
+	items := []PurchaseLineItem{{ID: itemID, ProductID: product, Quantity: 5}}
+
+	plan, err := receivePlan(items, []ReceiveItemInput{{
+		ItemID:         &itemID,
+		ProductID:      product,
+		ReceivedQty:    2,
+		DiscrepancyQty: 3,
+	}})
+	if err != nil {
+		t.Fatalf("receivePlan failed: %v", err)
+	}
+	if plan[0].Received != 2 || plan[0].Discrepancy != 3 {
+		t.Fatalf("plan = %+v, want received 2 and discrepancy 3", plan[0])
+	}
+
+	// Received and rejected units share the same remaining quantity.
+	if _, err := receivePlan(items, []ReceiveItemInput{{ProductID: product, ReceivedQty: 3, DiscrepancyQty: 3}}); err != ErrInvalidReceiveQuantity {
+		t.Fatalf("error = %v, want %v", err, ErrInvalidReceiveQuantity)
+	}
+
+	// Discrepancy-only receipts can close a line without adding stock.
+	plan, err = receivePlan(items, []ReceiveItemInput{{ProductID: product, DiscrepancyQty: 5}})
+	if err != nil {
+		t.Fatalf("discrepancy-only receivePlan failed: %v", err)
+	}
+	if plan[0].Received != 0 || plan[0].Discrepancy != 5 {
+		t.Fatalf("plan = %+v, want received 0 and discrepancy 5", plan[0])
 	}
 }
 

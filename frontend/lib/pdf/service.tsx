@@ -1,5 +1,6 @@
 import { createElement } from "react";
 import { api } from "@/lib/api";
+import { saveBlob } from "@/lib/download";
 import type { Invoice } from "@/lib/invoices";
 import { buildDeliveryNotePdfData, buildInvoicePdfData, buildStockReportPdfData } from "./document-data";
 import type { BusinessBrandingSource, StockReportLevel, StockReportProduct } from "./types";
@@ -24,17 +25,6 @@ async function loadBusiness(): Promise<BusinessBrandingSource | null> {
   } catch {
     return null;
   }
-}
-
-function saveBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
 }
 
 async function render(document: Parameters<typeof import("@react-pdf/renderer").pdf>[0]): Promise<Blob> {

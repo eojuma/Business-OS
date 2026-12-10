@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { CashFlowChart } from "@/components/cash-flow-chart";
+import { ExportButton } from "@/components/export-button";
 import { PageHeader, StatCard, formatMoney } from "@/components/app-shell";
 import { forecastLabel, type CashFlowForecast } from "@/lib/forecast";
 import { bankTransferMessage } from "@/lib/payments";
@@ -496,14 +497,17 @@ export default function FinancePage() {
         title="Finance & Payments"
         description="M-Pesa STK, C2B/B2C, bank statement reconciliation and operating expenses."
         action={
-          (activeTab === "overview" && canFinanceManage) ||
-          ((activeTab === "mpesa" || activeTab === "bank") && canPaymentManage) ? (
+          activeTab === "overview" ? (
             <div className="flex flex-wrap gap-2">
-              {activeTab === "overview" && canFinanceManage && (
+              {canFinanceView && <ExportButton entity="expenses" label="Export expenses CSV" />}
+              {canFinanceManage && (
                 <button className="btn-primary" onClick={() => { submissionToken.current += 1; setModalError(""); setShowExpenseForm(true); }}>
                   <Plus size={16} /> Record expense
                 </button>
               )}
+            </div>
+          ) : (activeTab === "mpesa" || activeTab === "bank") && canPaymentManage ? (
+            <div className="flex flex-wrap gap-2">
               {activeTab === "mpesa" && canPaymentManage && (
                 <button className="btn-primary" onClick={() => { submissionToken.current += 1; setModalError(""); setShowSTKModal(true); }}>
                   <Smartphone size={16} /> Initiate STK Push

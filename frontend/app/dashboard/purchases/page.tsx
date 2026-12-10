@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { BarcodeScanInput } from "@/components/barcode-scan-input";
+import { ExportButton } from "@/components/export-button";
 import { PageHeader, formatMoney } from "@/components/app-shell";
 import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -511,11 +512,25 @@ export default function PurchasesPage() {
         eyebrow="Procurement"
         title="Purchases"
         description="Create purchase orders, edit drafts, and receive goods in as many shipments as the supplier sends."
-        action={canCreate ? (
-          <button className="btn-primary" onClick={openCreate}>
-            <Plus size={16} /> New purchase
-          </button>
-        ) : undefined}
+        action={
+          <div className="flex flex-wrap gap-2">
+            <ExportButton
+              entity="purchases"
+              params={{
+                status: statusFilter,
+                supplier_id: supplierFilter,
+                location_id: selectedId,
+                date_from: dateFrom,
+                date_to: dateTo,
+              }}
+            />
+            {canCreate && (
+              <button className="btn-primary" onClick={openCreate}>
+                <Plus size={16} /> New purchase
+              </button>
+            )}
+          </div>
+        }
       />
 
       {error && !formOpen && !receiving && (

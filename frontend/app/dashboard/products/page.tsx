@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { ProductLabelDialog } from "@/components/product-label";
+import { ExportButton } from "@/components/export-button";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { generatedBarcode } from "@/lib/scan";
@@ -37,6 +38,7 @@ function formatMoney(cents: number): string {
 /** Product catalogue with role-gated price and creation controls. */
 export default function ProductsPage() {
   const { can } = usePermissions();
+  const canRead = can(PERMISSIONS.productsRead);
   const canManage = can(PERMISSIONS.productsManage);
   const [products, setProducts] = useState<Product[]>([]);
   const [taxRates, setTaxRates] = useState<TaxRate[]>([]);
@@ -179,6 +181,7 @@ export default function ProductsPage() {
         eyebrow="Inventory"
         title="Products"
         description="Manage catalogue prices, tax rates and scannable product labels."
+        action={canRead ? <ExportButton entity="products" /> : undefined}
       />
 
       {canManage && (

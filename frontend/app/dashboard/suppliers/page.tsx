@@ -18,6 +18,7 @@ import { PageHeader, formatMoney } from "@/components/app-shell";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { SupplierAgingReport } from "@/components/supplier-aging-report";
+import { ExportButton } from "@/components/export-button";
 
 type Supplier = {
   id: string;
@@ -106,6 +107,7 @@ export default function SuppliersPage() {
 /** Supplier directory with role-gated creation and payment controls. */
 function SuppliersContent() {
   const { can } = usePermissions();
+  const canRead = can(PERMISSIONS.suppliersRead);
   const canManage = can(PERMISSIONS.suppliersManage);
   const canPay = can(PERMISSIONS.suppliersPayment);
   const searchParams = useSearchParams();
@@ -476,17 +478,22 @@ function SuppliersContent() {
         title="Suppliers"
         description="Manage vendors, purchase history and outstanding payments."
         action={
-          canManage &&
-          !agingActive &&
-          <button
-            className="btn-primary"
-            onClick={() => setShowCreate((value) => !value)}
-            aria-expanded={showCreate}
-            aria-controls="add-supplier-form"
-            disabled={creating}
-          >
-            <Plus size={16} /> Add supplier
-          </button>
+          !agingActive && (
+            <div className="flex flex-wrap gap-2">
+              {canRead && <ExportButton entity="suppliers" params={{ search }} />}
+              {canManage && (
+                <button
+                  className="btn-primary"
+                  onClick={() => setShowCreate((value) => !value)}
+                  aria-expanded={showCreate}
+                  aria-controls="add-supplier-form"
+                  disabled={creating}
+                >
+                  <Plus size={16} /> Add supplier
+                </button>
+              )}
+            </div>
+          )
         }
       />
 

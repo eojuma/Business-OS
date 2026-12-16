@@ -744,7 +744,7 @@ func TestGetScorecardCombinesAvailableMetrics(t *testing.T) {
 	repo := newTestRepository()
 	rating := 4
 	repo.suppliers[supplierID] = &Supplier{
-		ID: supplierID, BusinessID: businessID, Name: "Acme Supply",
+		ID: supplierID, BusinessID: businessID, Name: acmeSupplierName,
 		QualityRating: &rating, QualityNote: "Reliable packaging",
 	}
 	productA, productB := uuid.New(), uuid.New()
@@ -770,7 +770,7 @@ func TestGetScorecardCombinesAvailableMetrics(t *testing.T) {
 		t.Fatalf("GetScorecard: %v", err)
 	}
 
-	if card.SupplierName != "Acme Supply" || card.Period.Months != 6 {
+	if card.SupplierName != acmeSupplierName || card.Period.Months != 6 {
 		t.Fatalf("unexpected scorecard header: %+v", card)
 	}
 	wantFrom := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)

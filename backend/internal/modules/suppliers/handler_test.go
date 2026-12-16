@@ -123,6 +123,8 @@ func TestAgingRoutePrecedesSupplierID(t *testing.T) {
 	}
 }
 
+const acmeSupplierName = "Acme Supply"
+
 func scorecardTestRouter(repo Repository, businessID uuid.UUID) *gin.Engine {
 	router := gin.New()
 	router.Use(func(c *gin.Context) { c.Set(middleware.ContextBusinessIDKey, businessID.String()) })
@@ -136,12 +138,12 @@ func TestScorecardHandlerReturnsScorecard(t *testing.T) {
 	businessID := uuid.New()
 	supplierID := uuid.New()
 	repo := newTestRepository()
-	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme Supply"}
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: acmeSupplierName}
 	repo.scorecard = &ScorecardData{
 		Delivery: DeliveryMetrics{Evaluated: 2, OnTime: 2},
 	}
 
-	request := httptest.NewRequest(http.MethodGet, "/suppliers/"+supplierID.String()+"/scorecard?months=3", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/suppliers/"+supplierID.String()+"/scorecard?months=3", nil)
 	recorder := httptest.NewRecorder()
 	scorecardTestRouter(repo, businessID).ServeHTTP(recorder, request)
 
@@ -166,11 +168,11 @@ func TestScorecardHandlerValidatesMonths(t *testing.T) {
 	businessID := uuid.New()
 	supplierID := uuid.New()
 	repo := newTestRepository()
-	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme Supply"}
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: acmeSupplierName}
 	router := scorecardTestRouter(repo, businessID)
 
 	for _, query := range []string{"?months=abc", "?months=0", "?months=25"} {
-		request := httptest.NewRequest(http.MethodGet, "/suppliers/"+supplierID.String()+"/scorecard"+query, nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/suppliers/"+supplierID.String()+"/scorecard"+query, nil)
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, request)
 		if recorder.Code != http.StatusBadRequest {
@@ -178,7 +180,7 @@ func TestScorecardHandlerValidatesMonths(t *testing.T) {
 		}
 	}
 
-	request := httptest.NewRequest(http.MethodGet, "/suppliers/"+uuid.New().String()+"/scorecard", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/suppliers/"+uuid.New().String()+"/scorecard", nil)
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusNotFound {
@@ -190,11 +192,11 @@ func TestQualityHandlerStoresAndClearsRating(t *testing.T) {
 	businessID := uuid.New()
 	supplierID := uuid.New()
 	repo := newTestRepository()
-	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme Supply"}
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: acmeSupplierName}
 	router := scorecardTestRouter(repo, businessID)
 
 	body := strings.NewReader(`{"rating":4,"note":"Good batches"}`)
-	request := httptest.NewRequest(http.MethodPatch, "/suppliers/"+supplierID.String()+"/quality", body)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/suppliers/"+supplierID.String()+"/quality", body)
 	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
@@ -206,7 +208,7 @@ func TestQualityHandlerStoresAndClearsRating(t *testing.T) {
 	}
 
 	body = strings.NewReader(`{"rating":0,"note":""}`)
-	request = httptest.NewRequest(http.MethodPatch, "/suppliers/"+supplierID.String()+"/quality", body)
+	request = httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/suppliers/"+supplierID.String()+"/quality", body)
 	request.Header.Set("Content-Type", "application/json")
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
@@ -222,11 +224,11 @@ func TestQualityHandlerValidatesRating(t *testing.T) {
 	businessID := uuid.New()
 	supplierID := uuid.New()
 	repo := newTestRepository()
-	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: "Acme Supply"}
+	repo.suppliers[supplierID] = &Supplier{ID: supplierID, BusinessID: businessID, Name: acmeSupplierName}
 	router := scorecardTestRouter(repo, businessID)
 
 	for _, payload := range []string{`{}`, `{"rating":6}`, `{"rating":-1}`} {
-		request := httptest.NewRequest(http.MethodPatch, "/suppliers/"+supplierID.String()+"/quality", strings.NewReader(payload))
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/suppliers/"+supplierID.String()+"/quality", strings.NewReader(payload))
 		request.Header.Set("Content-Type", "application/json")
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, request)

@@ -153,7 +153,7 @@ func TestExportProductsWritesCSV(t *testing.T) {
 	router := exportRouter(repo, businessID)
 
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/exports/products?search=cem", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/exports/products?search=cem", nil)
 	router.ServeHTTP(response, request)
 
 	if response.Code != http.StatusOK {
@@ -196,7 +196,7 @@ func TestExportPurchasesPassesFilters(t *testing.T) {
 		"&location_id=" + locationID.String() +
 		"&date_from=2026-01-01&date_to=2026-01-31&po_number=PO-2026-0001"
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, query, nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, query, nil)
 	router.ServeHTTP(response, request)
 
 	if response.Code != http.StatusOK {
@@ -234,7 +234,7 @@ func TestExportRejectsInvalidFilters(t *testing.T) {
 		"/exports/expenses?from=not-a-date",
 	} {
 		response := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		router.ServeHTTP(response, request)
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("%s: status %d, want 400", path, response.Code)
@@ -245,7 +245,7 @@ func TestExportRejectsInvalidFilters(t *testing.T) {
 func TestExportEmptyStreamWritesHeader(t *testing.T) {
 	router := exportRouter(&fakeRepository{currency: "KES"}, uuid.New())
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/exports/customers", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/exports/customers", nil)
 	router.ServeHTTP(response, request)
 
 	if response.Code != http.StatusOK {
@@ -263,7 +263,7 @@ func TestExportExpensesUsesDefaultRange(t *testing.T) {
 	router := exportRouter(repo, businessID)
 
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/exports/expenses", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/exports/expenses", nil)
 	router.ServeHTTP(response, request)
 
 	if response.Code != http.StatusOK {
@@ -281,7 +281,7 @@ func TestExportRepositoryErrorBeforeRowsReturnsJSON(t *testing.T) {
 	repo := &fakeRepository{currency: "KES", streamErr: errors.New("db down")}
 	router := exportRouter(repo, uuid.New())
 	response := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodGet, "/exports/products", nil)
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/exports/products", nil)
 	router.ServeHTTP(response, request)
 
 	if response.Code != http.StatusInternalServerError {

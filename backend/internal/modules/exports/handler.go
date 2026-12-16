@@ -19,6 +19,12 @@ type Handler struct {
 	now  func() time.Time
 }
 
+// headerCreatedAt and headerCurrency keep repeated column labels in one place.
+const (
+	headerCreatedAt = "created_at"
+	headerCurrency  = "currency"
+)
+
 // NewHandler creates an exports handler.
 func NewHandler(repo Repository) *Handler {
 	return &Handler{repo: repo, now: time.Now}
@@ -44,7 +50,7 @@ func (h *Handler) ExportProducts(c *gin.Context) {
 	header := []string{
 		"id", "name", "category", "unit", "price", "cost_price", "sku", "barcode",
 		"supplier_name", "reorder_point", "reorder_quantity", "tax_name",
-		"tax_rate_bps", "price_includes_tax", "created_at", "updated_at", "currency",
+		"tax_rate_bps", "price_includes_tax", headerCreatedAt, "updated_at", headerCurrency,
 	}
 	streamCSV(c, "products", header, func(emit func(ProductRow) error) error {
 		return h.repo.StreamProducts(c.Request.Context(), businessID, filter, emit)
@@ -76,9 +82,9 @@ func (h *Handler) ExportSales(c *gin.Context) {
 	}
 
 	header := []string{
-		"id", "created_at", "sale_type", "status", "valid_until", "invoice_number",
+		"id", headerCreatedAt, "sale_type", "status", "valid_until", "invoice_number",
 		"customer_name", "customer_phone", "location_name", "total_amount",
-		"tax_amount", "discount", "note", "currency",
+		"tax_amount", "discount", "note", headerCurrency,
 	}
 	streamCSV(c, "sales", header, func(emit func(SaleRow) error) error {
 		return h.repo.StreamSales(c.Request.Context(), businessID, filter, emit)
@@ -110,9 +116,9 @@ func (h *Handler) ExportPurchases(c *gin.Context) {
 	}
 
 	header := []string{
-		"id", "po_number", "created_at", "location_name", "supplier_name", "status",
+		"id", "po_number", headerCreatedAt, "location_name", "supplier_name", "status",
 		"source", "total_amount", "tax_amount", "withholding_tax_amount", "amount_paid",
-		"expected_at", "due_date", "received_at", "note", "currency",
+		"expected_at", "due_date", "received_at", "note", headerCurrency,
 	}
 	streamCSV(c, "purchases", header, func(emit func(PurchaseRow) error) error {
 		return h.repo.StreamPurchases(c.Request.Context(), businessID, filter, emit)
@@ -145,7 +151,7 @@ func (h *Handler) ExportCustomers(c *gin.Context) {
 
 	header := []string{
 		"id", "name", "phone", "email", "balance", "credit_limit", "credit_hold",
-		"reminders_opt_out", "created_at", "updated_at", "currency",
+		"reminders_opt_out", headerCreatedAt, "updated_at", headerCurrency,
 	}
 	streamCSV(c, "customers", header, func(emit func(CustomerRow) error) error {
 		return h.repo.StreamCustomers(c.Request.Context(), businessID, filter, emit)
@@ -179,7 +185,7 @@ func (h *Handler) ExportSuppliers(c *gin.Context) {
 	header := []string{
 		"id", "name", "phone", "email", "address", "outstanding_balance",
 		"payment_terms", "due_date", "last_received_at", "quality_rating",
-		"quality_note", "archived", "created_at", "updated_at", "currency",
+		"quality_note", "archived", headerCreatedAt, "updated_at", headerCurrency,
 	}
 	streamCSV(c, "suppliers", header, func(emit func(SupplierRow) error) error {
 		return h.repo.StreamSuppliers(c.Request.Context(), businessID, filter, emit)
@@ -212,7 +218,7 @@ func (h *Handler) ExportExpenses(c *gin.Context) {
 	}
 
 	header := []string{
-		"id", "incurred_at", "category", "description", "amount", "created_at", "currency",
+		"id", "incurred_at", "category", "description", "amount", headerCreatedAt, headerCurrency,
 	}
 	streamCSV(c, "expenses", header, func(emit func(ExpenseRow) error) error {
 		return h.repo.StreamExpenses(c.Request.Context(), businessID, filter, emit)

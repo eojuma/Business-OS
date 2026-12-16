@@ -225,3 +225,24 @@ describe("mobile drawer accessibility", () => {
     await waitFor(() => expect(aside?.hasAttribute("inert")).toBe(false));
   });
 });
+
+describe("global search entry points", () => {
+  it("renders a trigger in the desktop sidebar and the mobile header", () => {
+    renderShell();
+    expect(
+      screen.getAllByRole("button", { name: "Open global search" }),
+    ).toHaveLength(2);
+  });
+
+  it("opens the command bar from the sidebar trigger", async () => {
+    renderShell();
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Open global search" })[0],
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "Global search" }),
+    ).not.toBeNull();
+    expect(screen.getByPlaceholderText(/Search products/)).not.toBeNull();
+  });
+});

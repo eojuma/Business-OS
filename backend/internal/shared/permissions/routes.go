@@ -79,6 +79,7 @@ var routePermissions = map[string]Permission{
 	"POST /api/v1/receipts/scan":                       ReceiptUse,
 	"POST /api/v1/receipts/commit":                     ReceiptUse,
 	"GET /api/v1/reports/daily-sales":                  ReportRead,
+	"GET /api/v1/search":                               AccountSelf,
 	"POST /api/v1/sales":                               SalesCreate,
 	"GET /api/v1/sales":                                SalesRead,
 	"GET /api/v1/sales/:id":                            SalesRead,

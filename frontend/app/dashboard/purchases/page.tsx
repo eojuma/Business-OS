@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   ClipboardList,
   Loader2,
@@ -14,6 +15,7 @@ import { api } from "@/lib/api";
 import { BarcodeScanInput } from "@/components/barcode-scan-input";
 import { ExportButton } from "@/components/export-button";
 import { PageHeader, formatMoney } from "@/components/app-shell";
+import { SearchFilterNotice } from "@/components/search-filter-notice";
 import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
@@ -180,8 +182,20 @@ function useDialogFocus(open: boolean, onClose: () => void) {
 
 /** Purchase orders with role-gated create, receive, and delete actions. */
 export default function PurchasesPage() {
+  return (
+    <Suspense fallback={<p role="status" className="text-muted">Loading purchases…</p>}>
+      <PurchasesContent />
+    </Suspense>
+  );
+}
+
+function PurchasesContent() {
   const { can } = usePermissions();
   const { selectedId } = useLocations();
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const initialPONumber = (searchParams.get("po_number") ?? "").trim();
   const canView = can(PERMISSIONS.purchasesRead);
   const canCreate = can(PERMISSIONS.purchasesCreate);
   const canReceive = can(PERMISSIONS.purchasesReceive);
@@ -196,6 +210,7 @@ export default function PurchasesPage() {
   const [supplierFilter, setSupplierFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [poNumber, setPoNumber] = useState(initialPONumber);
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(20);
 
@@ -237,6 +252,7 @@ export default function PurchasesPage() {
       if (selectedId) params.location_id = selectedId;
       if (statusFilter) params.status = statusFilter;
       if (supplierFilter) params.supplier_id = supplierFilter;
+      if (poNumber) params.po_number = poNumber;
       if (dateFrom) {
         const from = toISO(dateFrom);
         if (from) params.date_from = from;
@@ -259,11 +275,17 @@ export default function PurchasesPage() {
     } finally {
       if (requestId === latestRequest.current) setLoading(false);
     }
-  }, [page, limit, statusFilter, supplierFilter, dateFrom, dateTo, selectedId]);
+  }, [page, limit, statusFilter, supplierFilter, poNumber, dateFrom, dateTo, selectedId]);
 
   useEffect(() => {
     void loadPurchases();
   }, [loadPurchases]);
+
+  // Deep links from global search carry the PO number in the URL, so follow
+  // navigation changes while the PO field above stays editable.
+  useEffect(() => {
+    setPoNumber((searchParams.get("po_number") ?? "").trim());
+  }, [searchParams]);
 
   useEffect(() => {
     let active = true;
@@ -306,7 +328,14 @@ export default function PurchasesPage() {
     setSupplierFilter("");
     setDateFrom("");
     setDateTo("");
+    setPoNumber("");
     setPage(1);
+    if (searchParams.get("po_number")) {
+      const next = new URLSearchParams(searchParams.toString());
+      next.delete("po_number");
+      const qs = next.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname);
+    }
   }
 
   /** Opens the create dialog with a clean form. */
@@ -533,6 +562,8 @@ export default function PurchasesPage() {
         }
       />
 
+      <SearchFilterNotice param="po_number" label="PO number" />
+
       {error && !formOpen && !receiving && (
         <p className="mb-4 flex items-start justify-between gap-3 rounded-lg bg-danger-soft p-3 text-sm text-danger">
           <span>{error}</span>
@@ -543,7 +574,7 @@ export default function PurchasesPage() {
       )}
 
       {/* Filters */}
-      <div className="panel mb-5 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-6">
+      <div className="panel mb-5 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
         <label className="text-xs font-semibold uppercase tracking-wide text-muted">
           Status
           <select
@@ -577,6 +608,19 @@ export default function PurchasesPage() {
               </option>
             ))}
           </select>
+        </label>
+        <label className="text-xs font-semibold uppercase tracking-wide text-muted">
+          PO number
+          <input
+            type="search"
+            className="field mt-1.5"
+            placeholder="e.g. PO-2026-0042"
+            value={poNumber}
+            onChange={(e) => {
+              setPoNumber(e.target.value);
+              setPage(1);
+            }}
+          />
         </label>
         <label className="text-xs font-semibold uppercase tracking-wide text-muted">
           From

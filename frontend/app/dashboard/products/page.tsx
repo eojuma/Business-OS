@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { ProductLabelDialog } from "@/components/product-label";
 import { ExportButton } from "@/components/export-button";
+import { SearchFilterNotice } from "@/components/search-filter-notice";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
+import { matchesSearch } from "@/lib/search";
 import { generatedBarcode } from "@/lib/scan";
 
 interface Product {
@@ -37,7 +40,17 @@ function formatMoney(cents: number): string {
 
 /** Product catalogue with role-gated price and creation controls. */
 export default function ProductsPage() {
+  return (
+    <Suspense fallback={<p role="status" className="text-muted">Loading products…</p>}>
+      <ProductsContent />
+    </Suspense>
+  );
+}
+
+function ProductsContent() {
   const { can } = usePermissions();
+  const searchParams = useSearchParams();
+  const searchFilter = (searchParams.get("search") ?? "").trim();
   const canRead = can(PERMISSIONS.productsRead);
   const canManage = can(PERMISSIONS.productsManage);
   const [products, setProducts] = useState<Product[]>([]);
@@ -175,6 +188,10 @@ export default function ProductsPage() {
     }
   }
 
+  const visibleProducts = products.filter((p) =>
+    matchesSearch([p.name, p.category, p.sku, p.barcode], searchFilter),
+  );
+
   return (
     <main className="min-h-screen p-8">
       <PageHeader
@@ -183,6 +200,8 @@ export default function ProductsPage() {
         description="Manage catalogue prices, tax rates and scannable product labels."
         action={canRead ? <ExportButton entity="products" /> : undefined}
       />
+
+      <SearchFilterNotice />
 
       {canManage && (
       <form
@@ -264,8 +283,12 @@ export default function ProductsPage() {
         <p>Loading products...</p>
       ) : error ? (
         <p className="text-danger">{error}</p>
-      ) : products.length === 0 ? (
-        <p className="text-muted">No products yet — add your first one above.</p>
+      ) : visibleProducts.length === 0 ? (
+        <p className="text-muted">
+          {searchFilter
+            ? `No products match “${searchFilter}”. Try a different name, category, SKU or barcode.`
+            : "No products yet — add your first one above."}
+        </p>
       ) : (
         <table className="w-full max-w-2xl border-collapse text-left">
           <thead>
@@ -281,7 +304,7 @@ export default function ProductsPage() {
             </tr>
           </thead>
           <tbody>
-            {products.map((p) => (
+            {visibleProducts.map((p) => (
               <tr key={p.id} className="border-b border-border-subtle">
                 <td className="py-2">{p.name}</td>
                 <td className="py-2">{p.category || "—"}</td>

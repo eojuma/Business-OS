@@ -4,8 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
 import { formatMoney } from "@/components/app-shell";
+import { SearchFilterNotice } from "@/components/search-filter-notice";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
+import { matchesSearch } from "@/lib/search";
 import {
   canConvert,
   effectiveStatus,
@@ -31,7 +33,12 @@ function formatDate(value?: string): string {
   return date.toLocaleDateString("en-KE", { year: "numeric", month: "short", day: "numeric" });
 }
 
-export function QuotationsPanel() {
+export function QuotationsPanel({
+  initialSearch = "",
+}: {
+  /** Customer name carried by a global search deep link. */
+  initialSearch?: string;
+} = {}) {
   const { can } = usePermissions();
   const canCreate = can(PERMISSIONS.salesCreate);
 
@@ -109,8 +116,16 @@ export function QuotationsPanel() {
     }
   }
 
+  const visibleItems = items.filter((quotation) =>
+    matchesSearch(
+      [quotation.customer_name, quotation.invoice?.invoice_number],
+      initialSearch,
+    ),
+  );
+
   return (
     <section className="space-y-4">
+      <SearchFilterNotice label="Customer" />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="eyebrow">Quotations</p>
@@ -166,11 +181,15 @@ export function QuotationsPanel() {
 
       {loading ? (
         <p className="panel p-6 text-sm text-muted">Loading quotations...</p>
-      ) : items.length === 0 ? (
-        <p className="panel p-6 text-sm text-muted">No quotations match this filter.</p>
+      ) : visibleItems.length === 0 ? (
+        <p className="panel p-6 text-sm text-muted">
+          {initialSearch
+            ? `No quotations match “${initialSearch}”.`
+            : "No quotations match this filter."}
+        </p>
       ) : (
         <div className="panel divide-y divide-border-subtle">
-          {items.map((quotation) => {
+          {visibleItems.map((quotation) => {
             const effective = effectiveStatus(quotation);
             const steps = nextStatuses(quotation);
             const converted = Boolean(quotation.converted_sale_id);

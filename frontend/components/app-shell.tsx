@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight, LogOut, Menu, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { GlobalSearchProvider, GlobalSearchTrigger } from "@/components/global-search";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -127,10 +128,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
     setRevealedGroupId((current) => (current === groupId ? null : current));
   }
-  return <div className="min-h-dvh bg-background">
+  return <GlobalSearchProvider><div className="min-h-dvh bg-background">
     <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-border bg-card/95 px-4 backdrop-blur md:hidden">
       <button ref={openButtonRef} aria-label="Open navigation" aria-expanded={open} aria-controls="workspace-navigation" onClick={() => setOpen(true)} className="rounded-lg p-2 text-muted hover:bg-hover"><Menu size={21}/></button>
-      <Link href="/dashboard" className="font-bold tracking-tight">Business <span className="text-primary">OS</span></Link><ThemeToggle />
+      <Link href="/dashboard" className="font-bold tracking-tight">Business <span className="text-primary">OS</span></Link>
+      <div className="flex items-center gap-1"><GlobalSearchTrigger variant="icon" /><ThemeToggle /></div>
     </header>
     <aside ref={asideRef} id="workspace-navigation" className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-border bg-card px-4 py-5 transition-transform md:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"}`}>
       <div className="mb-5 flex items-center justify-between px-2"><Link href="/dashboard" className="text-lg font-bold tracking-tight">Business <span className="text-primary">OS</span></Link><button className="p-1 md:hidden" onClick={() => closeNavigation()} aria-label="Close navigation"><X size={19}/></button></div>
@@ -146,6 +148,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           ))}
         </select>
       </label>
+      <GlobalSearchTrigger />
       <nav aria-label="Workspace" className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {visibleGroups.map((group) => {
           const expanded = !collapsed.includes(group.id) || revealedGroupId === group.id;
@@ -177,7 +180,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="mt-auto space-y-1 border-t border-border-subtle pt-4"><div className="mb-2 px-1"><ThemeToggle className="w-full justify-center" /></div><button onClick={logout} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-muted hover:bg-hover"><LogOut size={17}/> Sign out</button></div>
     </aside><div className="md:pl-64"><main className="mx-auto min-h-[calc(100dvh-4rem)] max-w-[1480px] p-4 sm:p-6 md:min-h-dvh lg:p-8">{children}</main></div>
     {open && <button aria-label="Close navigation overlay" className="fixed inset-0 z-30 bg-black/20 md:hidden" onClick={() => closeNavigation()}/>} 
-  </div>;
+  </div></GlobalSearchProvider>;
 }
 
 export function PageHeader({ eyebrow, title, description, action }: { eyebrow?: string; title: string; description?: string; action?: React.ReactNode }) { return <div className="mb-7 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between"><div>{eyebrow && <p className="eyebrow mb-2">{eyebrow}</p>}<h1 className="text-2xl font-bold tracking-tight text-foreground sm:text-3xl">{title}</h1>{description && <p className="mt-1.5 text-sm text-muted">{description}</p>}</div>{action}</div>; }

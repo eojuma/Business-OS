@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { PageHeader, formatMoney } from "@/components/app-shell";
 import { BarcodeScanInput } from "@/components/barcode-scan-input";
@@ -78,11 +79,25 @@ const SALE_TYPE_LABEL: Record<SaleType, string> = {
 
 /** Sales entry workspace for roles that can record sales. */
 export default function SalesPage() {
+  return (
+    <Suspense fallback={<p role="status" className="text-muted">Loading sales…</p>}>
+      <SalesContent />
+    </Suspense>
+  );
+}
+
+function SalesContent() {
   const { can } = usePermissions();
   const { selectedId, selected } = useLocations();
+  const searchParams = useSearchParams();
+  const tabParam = searchParams.get("tab");
+  const searchParam = (searchParams.get("search") ?? "").trim();
   const canCreate = can(PERMISSIONS.salesCreate);
   const canRead = can(PERMISSIONS.salesRead);
-  const [tab, setTab] = useState<"sale" | "quotations" | "returns">(can(PERMISSIONS.salesCreate) ? "sale" : "quotations");
+  const [tab, setTab] = useState<"sale" | "quotations" | "returns">(() => {
+    if (tabParam === "quotations" || tabParam === "returns") return tabParam;
+    return can(PERMISSIONS.salesCreate) ? "sale" : "quotations";
+  });
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [business, setBusiness] = useState<Business | null>(null);
@@ -269,7 +284,7 @@ export default function SalesPage() {
           description="Issue quotes, track their validity, and convert accepted ones into invoices."
         />
         {tabs}
-        <QuotationsPanel />
+        <QuotationsPanel initialSearch={searchParam} />
       </>
     );
   }

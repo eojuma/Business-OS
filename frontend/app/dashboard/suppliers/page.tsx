@@ -113,6 +113,7 @@ function SuppliersContent() {
   const searchParams = useSearchParams();
   const agingActive = searchParams.get("tab") === "aging";
   const asOfParam = searchParams.get("as_of");
+  const initialSearch = (searchParams.get("search") ?? "").trim();
   const withAsOf = (href: string) =>
     asOfParam ? `${href}${href.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(asOfParam)}` : href;
   const [items, setItems] = useState<Supplier[]>([]);
@@ -121,8 +122,8 @@ function SuppliersContent() {
   const [loadError, setLoadError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
 
-  const [query, setQuery] = useState("");
-  const [search, setSearch] = useState("");
+  const [query, setQuery] = useState(initialSearch);
+  const [search, setSearch] = useState(initialSearch);
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(20);
   const [pageInput, setPageInput] = useState("1");

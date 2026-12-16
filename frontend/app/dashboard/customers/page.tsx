@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { WalletCards } from "lucide-react";
 import { CustomerAgingReport } from "@/components/customer-aging-report";
 import { ExportButton } from "@/components/export-button";
+import { SearchFilterNotice } from "@/components/search-filter-notice";
+import { matchesSearch } from "@/lib/search";
 
 interface Customer {
   id: string;
@@ -24,7 +27,17 @@ function formatMoney(cents: number): string {
 
 /** Customer list with role-gated creation and payment controls. */
 export default function CustomersPage() {
+  return (
+    <Suspense fallback={<p role="status" className="text-muted">Loading customers…</p>}>
+      <CustomersContent />
+    </Suspense>
+  );
+}
+
+function CustomersContent() {
   const { can } = usePermissions();
+  const searchParams = useSearchParams();
+  const searchFilter = (searchParams.get("search") ?? "").trim();
   const canRead = can(PERMISSIONS.customersRead);
   const canManage = can(PERMISSIONS.customersManage);
   const canPay = can(PERMISSIONS.customersPayment);
@@ -112,6 +125,10 @@ export default function CustomersPage() {
     }
   }
 
+  const visibleCustomers = customers.filter((c) =>
+    matchesSearch([c.name, c.phone], searchFilter),
+  );
+
   if (!canRead) {
     return <div className="panel p-6 text-sm text-muted">Your role does not have access to customers.</div>;
   }
@@ -122,6 +139,7 @@ export default function CustomersPage() {
         <h1 className="text-2xl font-semibold">Customers</h1>
         <ExportButton entity="customers" />
       </div>
+      <SearchFilterNotice />
       <div className="mb-6 flex gap-2">
         <button type="button" onClick={() => setTab("customers")} className={tab === "customers" ? "btn-primary" : "btn-secondary"}>
           Customers
@@ -187,8 +205,12 @@ export default function CustomersPage() {
         <p>Loading customers...</p>
       ) : error ? (
         <p className="text-danger">{error}</p>
-      ) : customers.length === 0 ? (
-        <p className="text-muted">No customers yet — add your first one above.</p>
+      ) : visibleCustomers.length === 0 ? (
+        <p className="text-muted">
+          {searchFilter
+            ? `No customers match “${searchFilter}”. Try a different name or phone.`
+            : "No customers yet — add your first one above."}
+        </p>
       ) : (
         <table className="w-full max-w-2xl border-collapse text-left">
           <thead>
@@ -202,7 +224,7 @@ export default function CustomersPage() {
             </tr>
           </thead>
           <tbody>
-            {customers.map((c) => (
+            {visibleCustomers.map((c) => (
               <tr key={c.id} className="border-b border-border-subtle">
                 <td className="py-2">{c.name}</td>
                 <td className="py-2">{c.phone || "—"}</td>

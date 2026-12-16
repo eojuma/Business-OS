@@ -104,6 +104,12 @@ var routePermissions = map[string]Permission{
 	"PATCH /api/v1/tax-rates/:id":                      FinanceManage,
 	"DELETE /api/v1/tax-rates/:id":                     FinanceManage,
 	"GET /api/v1/reports/tax-summary":                  ReportRead,
+	"GET /api/v1/exports/products":                     ProductRead,
+	"GET /api/v1/exports/sales":                        SalesRead,
+	"GET /api/v1/exports/purchases":                    PurchaseRead,
+	"GET /api/v1/exports/customers":                    CustomerRead,
+	"GET /api/v1/exports/suppliers":                    SupplierRead,
+	"GET /api/v1/exports/expenses":                     FinanceRead,
 }
 
 // ForRoute returns the permission required by a matched route.

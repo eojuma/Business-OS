@@ -6,6 +6,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { WalletCards } from "lucide-react";
 import { CustomerAgingReport } from "@/components/customer-aging-report";
+import { ExportButton } from "@/components/export-button";
 
 interface Customer {
   id: string;
@@ -117,7 +118,10 @@ export default function CustomersPage() {
 
   return (
     <main className="min-h-screen p-8">
-      <h1 className="mb-4 text-2xl font-semibold">Customers</h1>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-2xl font-semibold">Customers</h1>
+        <ExportButton entity="customers" />
+      </div>
       <div className="mb-6 flex gap-2">
         <button type="button" onClick={() => setTab("customers")} className={tab === "customers" ? "btn-primary" : "btn-secondary"}>
           Customers

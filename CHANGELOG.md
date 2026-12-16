@@ -8,6 +8,11 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- CSV exports for products, sales, purchases, customers, suppliers and
+  expenses. Each page has an export action that reuses the current filters.
+  Files are UTF-8 with a BOM for Excel, stream row by row, and guard against
+  spreadsheet formula injection.
+
 - Supplier performance scorecard: on-time delivery, quantity-weighted price
   stability, manual and receipt-accuracy quality scoring, a weighted overall
   grade, monthly trends, and a supplier-detail view. Receiving now captures

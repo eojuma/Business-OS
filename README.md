@@ -44,6 +44,7 @@ The backend is a Go modular monolith (Gin + GORM + PostgreSQL + Redis). The fron
 | Purchases | Yes | Yes | Draft purchase orders, sequential PO numbers, partial receiving with rejected-unit capture, supplier debt updates |
 | Finance | Yes | Yes | Expenses, profit, cash flow, date-filtered summaries |
 | Reports | Yes | Yes | Daily sales and period aggregates computed in SQL |
+| Exports | Yes | Yes | Streaming UTF-8 CSV for products, sales, purchases, customers, suppliers and expenses |
 | Analytics | Yes | Yes | Overview, top-profit and slow-moving products |
 | Notifications | Yes | — | Low-stock alerts with severity and product context; polling API |
 | Assistant | Yes | Yes | Sale preview with confirmation; multi-conversation history in a drawer, auto-titled and renameable chats, quick actions |
@@ -89,6 +90,30 @@ During receiving, enter good units in **Receive** and damaged or rejected units
 in **Rejected**. Rejected units close the line without entering stock and are
 not charged to the supplier. They remain visible on the purchase and drive the
 quality score.
+
+### CSV exports
+
+Products, sales, purchases, customers, suppliers and expenses pages each have an
+**Export CSV** action. Exports reuse the current list filters where the page has
+them: products and customers accept `search`; suppliers accept `search` and
+`include_archived`; purchases accept `status`, `supplier_id`, `location_id`,
+`date_from`, `date_to` and `po_number`; sales accept `type`, `status`,
+`location_id`, `date_from`, `date_to` and `customer_id`. Expense exports accept
+`from` and `to` and default to the last 30 days, matching the finance screen.
+
+| Endpoint | Permission |
+|---|---|
+| `GET /api/v1/exports/products` | `products:read` |
+| `GET /api/v1/exports/sales` | `sales:read` |
+| `GET /api/v1/exports/purchases` | `purchases:read` |
+| `GET /api/v1/exports/customers` | `customers:read` |
+| `GET /api/v1/exports/suppliers` | `suppliers:read` |
+| `GET /api/v1/exports/expenses` | `finance:read` |
+
+Files are CSV with a UTF-8 BOM so Excel opens them correctly, and money values
+use major units with the business currency. Rows stream from the database, so
+large exports do not load everything into memory. Cells that would start a
+spreadsheet formula are prefixed with an apostrophe.
 
 ---
 

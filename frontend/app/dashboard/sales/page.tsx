@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api";
 import { PageHeader, formatMoney } from "@/components/app-shell";
 import { BarcodeScanInput } from "@/components/barcode-scan-input";
+import { ExportButton } from "@/components/export-button";
 import { QuotationsPanel } from "@/components/quotations-panel";
 import { ReturnsPanel } from "@/components/returns-panel";
 import { useLocations } from "@/hooks/useLocations";
@@ -241,18 +242,21 @@ export default function SalesPage() {
   }
 
   const tabs = (
-    <div className="mb-5 flex gap-2">
-      {canCreate && (
-        <button type="button" onClick={() => setTab("sale")} className={tab === "sale" ? "btn-primary" : "btn-secondary"}>
-          Record sale
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex gap-2">
+        {canCreate && (
+          <button type="button" onClick={() => setTab("sale")} className={tab === "sale" ? "btn-primary" : "btn-secondary"}>
+            Record sale
+          </button>
+        )}
+        <button type="button" onClick={() => setTab("quotations")} className={tab === "quotations" ? "btn-primary" : "btn-secondary"}>
+          Quotations
         </button>
-      )}
-      <button type="button" onClick={() => setTab("quotations")} className={tab === "quotations" ? "btn-primary" : "btn-secondary"}>
-        Quotations
-      </button>
-      <button type="button" onClick={() => setTab("returns")} className={tab === "returns" ? "btn-primary" : "btn-secondary"}>
-        Returns
-      </button>
+        <button type="button" onClick={() => setTab("returns")} className={tab === "returns" ? "btn-primary" : "btn-secondary"}>
+          Returns
+        </button>
+      </div>
+      {canRead && <ExportButton entity="sales" label="Export sales CSV" />}
     </div>
   );
 

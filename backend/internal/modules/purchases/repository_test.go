@@ -163,6 +163,15 @@ func receivedQty(t *testing.T, db *gorm.DB, purchaseID, productID uuid.UUID) int
 	return item.ReceivedQty
 }
 
+func rejectedQty(t *testing.T, db *gorm.DB, purchaseID, productID uuid.UUID) int64 {
+	t.Helper()
+	var item PurchaseLineItem
+	if err := db.Where("purchase_id = ? AND product_id = ?", purchaseID, productID).First(&item).Error; err != nil {
+		t.Fatalf("find line item: %v", err)
+	}
+	return item.DiscrepancyQty
+}
+
 func stockQty(t *testing.T, db *gorm.DB, businessID, productID uuid.UUID) int64 {
 	t.Helper()
 	locationID, err := locations.NewRepository(db).Resolve(businessID, nil)
@@ -170,6 +179,9 @@ func stockQty(t *testing.T, db *gorm.DB, businessID, productID uuid.UUID) int64 
 		t.Fatalf("resolve location: %v", err)
 	}
 	level, err := inventory.NewRepository(db).GetStockLevel(productID, businessID, locationID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0
+	}
 	if err != nil {
 		t.Fatalf("get stock level: %v", err)
 	}
@@ -252,6 +264,87 @@ func TestRepositoryReceivePartialShipments(t *testing.T) {
 	// A fully received purchase cannot be received again.
 	if _, err := receivePurchase(t, db, businessID, fixture.purchase.ID, nil); !errors.Is(err, ErrAlreadyReceived) {
 		t.Fatalf("error = %v, want %v", err, ErrAlreadyReceived)
+	}
+}
+
+func TestRepositoryReceiveRecordsRejectedQuantities(t *testing.T) {
+	db, businessID := setupTestDB(t)
+	fixture := seedPurchase(t, db, businessID, 5, 4)
+
+	first, err := receivePurchase(t, db, businessID, fixture.purchase.ID, []ReceiveItemInput{
+		{ProductID: fixture.productA, ReceivedQty: 3, DiscrepancyQty: 2},
+		{ProductID: fixture.productB, ReceivedQty: 1},
+	})
+	if err != nil {
+		t.Fatalf("receive with discrepancy: %v", err)
+	}
+	if first.Status != testStatusDraft {
+		t.Fatalf("status = %q, want draft while product B is outstanding", first.Status)
+	}
+	if got := receivedQty(t, db, fixture.purchase.ID, fixture.productA); got != 3 {
+		t.Fatalf("A received_qty = %d, want 3", got)
+	}
+	if got := rejectedQty(t, db, fixture.purchase.ID, fixture.productA); got != 2 {
+		t.Fatalf("A discrepancy_qty = %d, want 2", got)
+	}
+	if got := stockQty(t, db, businessID, fixture.productA); got != 3 {
+		t.Fatalf("A stock = %d, want 3; rejected units must not enter stock", got)
+	}
+	if got := supplierBalance(t, db, fixture.supplierID, businessID); got != 3*100+1*200 {
+		t.Fatalf("supplier balance = %d, want 500; rejected units must not be charged", got)
+	}
+
+	// A rejected line is closed, so only the remaining good units are needed.
+	if _, err := receivePurchase(t, db, businessID, fixture.purchase.ID, nil); err != nil {
+		t.Fatalf("receive remaining: %v", err)
+	}
+	if got := stockQty(t, db, businessID, fixture.productB); got != 4 {
+		t.Fatalf("B stock = %d, want 4", got)
+	}
+}
+
+func TestRepositoryReceiveRejectedOnlyLineCompletesPurchase(t *testing.T) {
+	db, businessID := setupTestDB(t)
+	fixture := seedPurchase(t, db, businessID, 1, 1)
+
+	purchase, err := receivePurchase(t, db, businessID, fixture.purchase.ID, []ReceiveItemInput{
+		{ProductID: fixture.productA, DiscrepancyQty: 1},
+		{ProductID: fixture.productB, ReceivedQty: 1},
+	})
+	if err != nil {
+		t.Fatalf("receive rejected line: %v", err)
+	}
+	if purchase.Status != "received" {
+		t.Fatalf("status = %q, want received", purchase.Status)
+	}
+	if got := stockQty(t, db, businessID, fixture.productA); got != 0 {
+		t.Fatalf("A stock = %d, want 0", got)
+	}
+	if got := stockQty(t, db, businessID, fixture.productB); got != 1 {
+		t.Fatalf("B stock = %d, want 1", got)
+	}
+	if got := supplierBalance(t, db, fixture.supplierID, businessID); got != 200 {
+		t.Fatalf("supplier balance = %d, want 200", got)
+	}
+}
+
+func TestRepositoryReceiptDiscrepancyBlocksEditAndDelete(t *testing.T) {
+	db, businessID := setupTestDB(t)
+	fixture := seedPurchase(t, db, businessID, 2, 2)
+
+	if _, err := receivePurchase(t, db, businessID, fixture.purchase.ID, []ReceiveItemInput{
+		{ProductID: fixture.productA, DiscrepancyQty: 1},
+	}); err != nil {
+		t.Fatalf("receive discrepancy: %v", err)
+	}
+
+	if err := NewRepository(db).Delete(fixture.purchase.ID, businessID); !errors.Is(err, ErrPurchasePartiallyReceived) {
+		t.Fatalf("delete error = %v, want %v", err, ErrPurchasePartiallyReceived)
+	}
+	items := []PurchaseLineItem{{ProductID: fixture.productA, Quantity: 2, UnitCost: 100, Subtotal: 200}}
+	_, err := NewRepository(db).Update(fixture.purchase.ID, businessID, fixture.supplierID, nil, 0, "", nil, false, 0, 0, 0, items)
+	if !errors.Is(err, ErrPurchasePartiallyReceived) {
+		t.Fatalf("update error = %v, want %v", err, ErrPurchasePartiallyReceived)
 	}
 }
 

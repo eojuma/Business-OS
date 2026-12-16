@@ -17,7 +17,7 @@ var (
 	ErrInvalidPurchaseItem       = errors.New("purchase quantities must be positive and costs cannot be negative")
 	ErrInvalidAmountPaid         = errors.New("amount paid cannot be negative or exceed the purchase total")
 	ErrAlreadyReceived           = errors.New("purchase has already been received")
-	ErrInvalidReceiveQuantity    = errors.New("received quantity must be positive and not exceed the remaining quantity")
+	ErrInvalidReceiveQuantity    = errors.New("received and rejected quantities must be non-negative, not both zero, and not exceed the remaining quantity")
 	ErrUnknownReceiveItem        = errors.New("purchase does not contain the requested product")
 	ErrDuplicateReceiveItem      = errors.New("duplicate product in receive request")
 	ErrNothingToReceive          = errors.New("purchase has no remaining items to receive")
@@ -52,9 +52,10 @@ type UpdateInput struct {
 type ReceiveItemInput struct {
 	// ItemID identifies a specific purchase line. It takes precedence over
 	// ProductID so duplicate-product lines keep their own quantity and cost.
-	ItemID      *uuid.UUID
-	ProductID   uuid.UUID
-	ReceivedQty int64
+	ItemID         *uuid.UUID
+	ProductID      uuid.UUID
+	ReceivedQty    int64
+	DiscrepancyQty int64
 }
 type ReceiveInput struct {
 	Items []ReceiveItemInput

@@ -36,6 +36,7 @@ type LineItem = {
   unit_cost: number;
   subtotal: number;
   received_qty: number;
+  discrepancy_qty?: number;
   net_amount: number;
   tax_amount: number;
   note?: string;
@@ -111,7 +112,7 @@ function dayEndISO(value: string): string | null {
   return end.toISOString().replace(/\.\d{3}Z$/, ".999999Z");
 }
 function remaining(item: LineItem): number {
-  return Math.max(0, item.quantity - (item.received_qty || 0));
+  return Math.max(0, item.quantity - (item.received_qty || 0) - (item.discrepancy_qty || 0));
 }
 function errMessage(error: unknown, fallback: string): string {
   const e = error as { response?: { data?: { error?: string } } };
@@ -215,6 +216,7 @@ export default function PurchasesPage() {
   // Partial receive state
   const [receiving, setReceiving] = useState<Purchase | null>(null);
   const [receiveValues, setReceiveValues] = useState<Record<number, string>>({});
+  const [rejectedValues, setRejectedValues] = useState<Record<number, string>>({});
   const [receivingBusy, setReceivingBusy] = useState(false);
 
   const formDialogRef = useDialogFocus(formOpen, () => setFormOpen(false));
@@ -404,6 +406,7 @@ export default function PurchasesPage() {
       values[index] = String(remaining(item));
     });
     setReceiveValues(values);
+    setRejectedValues({});
     setReceiving(purchase);
   }
 
@@ -412,22 +415,28 @@ export default function PurchasesPage() {
     event.preventDefault();
     if (!receiving) return;
     const session = dialogSession.current;
-    const items = Object.entries(receiveValues)
-      .map(([key, value]) => ({
-        item: receiving.items[Number(key)],
-        quantity: Number(value || 0),
+    const entries = receiving.items
+      .map((item, index) => ({
+        item,
+        received: Math.max(0, Math.trunc(Number(receiveValues[index] || 0))),
+        rejected: Math.max(0, Math.trunc(Number(rejectedValues[index] || 0))),
       }))
-      .filter(
-        (entry): entry is { item: LineItem; quantity: number } =>
-          Boolean(entry.item) && entry.quantity > 0,
-      )
-      .map(({ item, quantity }) => ({
-        item_id: item.id,
-        product_id: item.product_id,
-        received_qty: quantity,
-      }));
+      .filter((entry) => entry.received > 0 || entry.rejected > 0);
+    const overCommitted = entries.find((entry) => entry.received + entry.rejected > remaining(entry.item));
+    if (overCommitted) {
+      setDialogError(
+        `Received plus rejected units cannot exceed the remaining ${remaining(overCommitted.item)} for this line`,
+      );
+      return;
+    }
+    const items = entries.map(({ item, received, rejected }) => ({
+      item_id: item.id,
+      product_id: item.product_id,
+      received_qty: received,
+      discrepancy_qty: rejected,
+    }));
     if (items.length === 0) {
-      setDialogError("Enter at least one quantity to receive");
+      setDialogError("Enter at least one received or rejected quantity");
       return;
     }
     setReceivingBusy(true);
@@ -865,8 +874,8 @@ export default function PurchasesPage() {
                 <p className="eyebrow mb-1">Receive goods</p>
                 <h2 className="text-xl font-bold">{receiving.po_number}</h2>
                 <p className="mt-1 text-sm text-muted">
-                  Enter the quantity that arrived in this shipment. Everything is pre-filled with the remaining
-                  quantity; reduce any line that is short.
+                  Enter the good quantity that arrived and any rejected or damaged units. Rejected units close
+                  the line but do not enter stock and are not charged to the supplier.
                 </p>
               </div>
               <button type="button" aria-label="Close" onClick={() => setReceiving(null)} className="rounded-lg p-2 text-muted hover:bg-hover">
@@ -898,20 +907,21 @@ export default function PurchasesPage() {
                 const product = products.find((p) => p.id === item.product_id);
                 const outstanding = remaining(item);
                 return (
-                  <div key={item.id || index} className="grid gap-2 rounded-lg border border-border-subtle p-3 sm:grid-cols-[1fr_auto_auto]">
+                  <div key={item.id || index} className="grid gap-3 rounded-lg border border-border-subtle p-3 sm:grid-cols-[1fr_auto_auto_auto]">
                     <div>
                       <p className="font-semibold">{product?.name || "Product"}</p>
                       <p className="text-xs text-muted">
-                        Ordered {item.quantity} · already received {item.received_qty || 0} · remaining {outstanding}
+                        Ordered {item.quantity} · received {item.received_qty || 0} · rejected{" "}
+                        {item.discrepancy_qty || 0} · remaining {outstanding}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
                       <label className="text-xs font-semibold text-muted" htmlFor={`receive-${index}`}>
-                        Receive now
+                        Receive
                       </label>
                       <input
                         id={`receive-${index}`}
-                        className="field w-24"
+                        className="field w-20"
                         type="number"
                         min="0"
                         max={outstanding}
@@ -919,6 +929,22 @@ export default function PurchasesPage() {
                         disabled={outstanding === 0}
                         value={receiveValues[index] ?? ""}
                         onChange={(e) => setReceiveValues((values) => ({ ...values, [index]: e.target.value }))}
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-semibold text-muted" htmlFor={`rejected-${index}`}>
+                        Rejected
+                      </label>
+                      <input
+                        id={`rejected-${index}`}
+                        className="field w-20"
+                        type="number"
+                        min="0"
+                        max={outstanding}
+                        step="1"
+                        disabled={outstanding === 0}
+                        value={rejectedValues[index] ?? ""}
+                        onChange={(e) => setRejectedValues((values) => ({ ...values, [index]: e.target.value }))}
                       />
                     </div>
                     <div className="flex items-center justify-end">
@@ -935,7 +961,7 @@ export default function PurchasesPage() {
 
             <div className="flex flex-col gap-3 border-t border-border-subtle pt-4 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-xs text-muted">
-                The purchase is marked received only when every line is complete.
+                The purchase is marked received when every line is fully received or rejected.
               </p>
               <div className="flex gap-2">
                 <button type="button" className="btn-secondary" onClick={() => setReceiving(null)}>

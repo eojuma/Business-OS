@@ -37,20 +37,21 @@ type Purchase struct {
 func (Purchase) TableName() string { return "purchases" }
 
 type PurchaseLineItem struct {
-	ID           uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	PurchaseID   uuid.UUID  `gorm:"type:uuid;index;not null" json:"purchase_id"`
-	ProductID    uuid.UUID  `gorm:"type:uuid;index;not null" json:"product_id"`
-	Quantity     int64      `gorm:"not null" json:"quantity"`
-	ReceivedQty  int64      `gorm:"not null;default:0" json:"received_qty"`
-	UnitCost     int64      `gorm:"not null" json:"unit_cost"`
-	NetUnitCost  int64      `gorm:"not null;default:0" json:"net_unit_cost"`
-	Subtotal     int64      `gorm:"not null" json:"subtotal"` // gross line total
-	TaxRateID    *uuid.UUID `gorm:"type:uuid" json:"tax_rate_id,omitempty"`
-	TaxName      string     `gorm:"not null;default:''" json:"tax_name,omitempty"`
-	TaxRateBps   int64      `gorm:"not null;default:0" json:"tax_rate_bps"`
-	TaxInclusive bool       `gorm:"not null;default:false" json:"tax_inclusive"`
-	NetAmount    int64      `gorm:"not null;default:0" json:"net_amount"`
-	TaxAmount    int64      `gorm:"not null;default:0" json:"tax_amount"`
+	ID             uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	PurchaseID     uuid.UUID  `gorm:"type:uuid;index;not null" json:"purchase_id"`
+	ProductID      uuid.UUID  `gorm:"type:uuid;index;not null" json:"product_id"`
+	Quantity       int64      `gorm:"not null" json:"quantity"`
+	ReceivedQty    int64      `gorm:"not null;default:0" json:"received_qty"`
+	DiscrepancyQty int64      `gorm:"not null;default:0" json:"discrepancy_qty"`
+	UnitCost       int64      `gorm:"not null" json:"unit_cost"`
+	NetUnitCost    int64      `gorm:"not null;default:0" json:"net_unit_cost"`
+	Subtotal       int64      `gorm:"not null" json:"subtotal"` // gross line total
+	TaxRateID      *uuid.UUID `gorm:"type:uuid" json:"tax_rate_id,omitempty"`
+	TaxName        string     `gorm:"not null;default:''" json:"tax_name,omitempty"`
+	TaxRateBps     int64      `gorm:"not null;default:0" json:"tax_rate_bps"`
+	TaxInclusive   bool       `gorm:"not null;default:false" json:"tax_inclusive"`
+	NetAmount      int64      `gorm:"not null;default:0" json:"net_amount"`
+	TaxAmount      int64      `gorm:"not null;default:0" json:"tax_amount"`
 	// Note holds optional per-line delivery instructions, e.g. "fragile".
 	Note      string    `json:"note,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -58,17 +59,21 @@ type PurchaseLineItem struct {
 
 func (PurchaseLineItem) TableName() string { return "purchase_line_items" }
 
-// RemainingQty is the quantity still outstanding on the line item.
+// RemainingQty is the quantity still outstanding on the line item. Rejected
+// units close the line without entering stock, so they reduce the remainder.
 func (i PurchaseLineItem) RemainingQty() int64 {
-	remaining := i.Quantity - i.ReceivedQty
+	remaining := i.Quantity - i.ReceivedQty - i.DiscrepancyQty
 	if remaining < 0 {
 		return 0
 	}
 	return remaining
 }
 
-// FullyReceived reports whether the complete ordered quantity has arrived.
-func (i PurchaseLineItem) FullyReceived() bool { return i.ReceivedQty >= i.Quantity }
+// FullyReceived reports whether the complete ordered quantity is accounted for
+// by good or rejected units.
+func (i PurchaseLineItem) FullyReceived() bool {
+	return i.ReceivedQty >= i.Quantity || i.DiscrepancyQty >= i.Quantity-i.ReceivedQty
+}
 
 // FullyReceived reports whether every line item has been fully delivered.
 func (p Purchase) FullyReceived() bool {

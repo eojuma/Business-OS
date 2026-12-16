@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/businessos/backend/internal/modules/locations"
@@ -258,14 +259,25 @@ func (r *repository) ListPaginated(businessID uuid.UUID, page, limit int, status
 	return purchases, total, nil
 }
 
-// receivePlan resolves a receive request into the quantity to receive for each
-// line item index. An empty request means "receive every remaining quantity".
-func receivePlan(items []PurchaseLineItem, requested []ReceiveItemInput) (map[int]int64, error) {
-	plan := make(map[int]int64)
+type receiveQuantities struct {
+	Received    int64
+	Discrepancy int64
+}
+
+func (q *receiveQuantities) add(received, discrepancy int64) {
+	q.Received += received
+	q.Discrepancy += discrepancy
+}
+
+// receivePlan resolves a receive request into the good and rejected quantity
+// for each line item index. An empty request means "receive every remaining
+// quantity"; rejected units are only recorded when explicitly requested.
+func receivePlan(items []PurchaseLineItem, requested []ReceiveItemInput) (map[int]receiveQuantities, error) {
+	plan := make(map[int]receiveQuantities)
 	if len(requested) == 0 {
 		for idx := range items {
 			if remaining := items[idx].RemainingQty(); remaining > 0 {
-				plan[idx] = remaining
+				plan[idx] = receiveQuantities{Received: remaining}
 			}
 		}
 		if len(plan) == 0 {
@@ -288,7 +300,7 @@ func receivePlan(items []PurchaseLineItem, requested []ReceiveItemInput) (map[in
 	// (item_id and product_id) draw from the same plan, so mixing them cannot
 	// over-allocate a line.
 	available := func(idx int) int64 {
-		remaining := items[idx].RemainingQty() - plan[idx]
+		remaining := items[idx].RemainingQty() - plan[idx].Received - plan[idx].Discrepancy
 		if remaining < 0 {
 			return 0
 		}
@@ -298,7 +310,14 @@ func receivePlan(items []PurchaseLineItem, requested []ReceiveItemInput) (map[in
 	seenItems := make(map[uuid.UUID]bool, len(requested))
 	seenProducts := make(map[uuid.UUID]bool, len(requested))
 	for _, request := range requested {
-		if request.ReceivedQty <= 0 {
+		if request.ReceivedQty < 0 || request.DiscrepancyQty < 0 {
+			return nil, ErrInvalidReceiveQuantity
+		}
+		if request.ReceivedQty > math.MaxInt64-request.DiscrepancyQty {
+			return nil, ErrInvalidReceiveQuantity
+		}
+		total := request.ReceivedQty + request.DiscrepancyQty
+		if total == 0 {
 			return nil, ErrInvalidReceiveQuantity
 		}
 
@@ -314,10 +333,12 @@ func receivePlan(items []PurchaseLineItem, requested []ReceiveItemInput) (map[in
 			if !ok {
 				return nil, ErrUnknownReceiveItem
 			}
-			if request.ReceivedQty > available(idx) {
+			if total > available(idx) {
 				return nil, ErrInvalidReceiveQuantity
 			}
-			plan[idx] += request.ReceivedQty
+			planned := plan[idx]
+			planned.add(request.ReceivedQty, request.DiscrepancyQty)
+			plan[idx] = planned
 			continue
 		}
 
@@ -335,20 +356,26 @@ func receivePlan(items []PurchaseLineItem, requested []ReceiveItemInput) (map[in
 		}
 		// Distribute across duplicate-product lines in line order so a receipt
 		// can consume the remaining quantity on every matching line.
-		remaining := request.ReceivedQty
+		remainingReceived := request.ReceivedQty
+		remainingDiscrepancy := request.DiscrepancyQty
 		for _, idx := range indexes {
-			if remaining == 0 {
+			if remainingReceived == 0 && remainingDiscrepancy == 0 {
 				break
 			}
 			lineAvailable := available(idx)
 			if lineAvailable <= 0 {
 				continue
 			}
-			take := min(remaining, lineAvailable)
-			plan[idx] += take
-			remaining -= take
+			takeReceived := min(remainingReceived, lineAvailable)
+			lineAvailable -= takeReceived
+			takeDiscrepancy := min(remainingDiscrepancy, lineAvailable)
+			remainingReceived -= takeReceived
+			remainingDiscrepancy -= takeDiscrepancy
+			planned := plan[idx]
+			planned.add(takeReceived, takeDiscrepancy)
+			plan[idx] = planned
 		}
-		if remaining > 0 {
+		if remainingReceived > 0 || remainingDiscrepancy > 0 {
 			return nil, ErrInvalidReceiveQuantity
 		}
 	}
@@ -380,30 +407,36 @@ func (r *repository) Receive(id, businessID uuid.UUID, items []ReceiveItemInput,
 		}
 
 		var newlyReceivedValue int64
-		for idx, quantity := range plan {
+		for idx, quantities := range plan {
 			item := &purchase.Items[idx]
 			previousValue, err := tax.Prorate(item.Subtotal, item.ReceivedQty, item.Quantity)
 			if err != nil {
 				return err
 			}
-			nextValue, err := tax.Prorate(item.Subtotal, item.ReceivedQty+quantity, item.Quantity)
+			nextValue, err := tax.Prorate(item.Subtotal, item.ReceivedQty+quantities.Received, item.Quantity)
 			if err != nil {
 				return err
 			}
-			item.ReceivedQty += quantity
+			item.ReceivedQty += quantities.Received
+			item.DiscrepancyQty += quantities.Discrepancy
 			newlyReceivedValue += nextValue - previousValue
-			if err := inventory.RecordMovementTx(tx, businessID, purchase.LocationID, item.ProductID, "restock", quantity, "purchase "+purchase.ID.String()); err != nil {
-				return err
-			}
-			netUnitCost := item.NetUnitCost
-			if netUnitCost == 0 {
-				netUnitCost = item.UnitCost
-			}
-			if err := products.UpdateCostPriceTx(tx, businessID, item.ProductID, netUnitCost); err != nil {
-				return err
+			if quantities.Received > 0 {
+				if err := inventory.RecordMovementTx(tx, businessID, purchase.LocationID, item.ProductID, "restock", quantities.Received, "purchase "+purchase.ID.String()); err != nil {
+					return err
+				}
+				netUnitCost := item.NetUnitCost
+				if netUnitCost == 0 {
+					netUnitCost = item.UnitCost
+				}
+				if err := products.UpdateCostPriceTx(tx, businessID, item.ProductID, netUnitCost); err != nil {
+					return err
+				}
 			}
 			if err := tx.Model(&PurchaseLineItem{}).Where("id = ?", item.ID).
-				Update("received_qty", item.ReceivedQty).Error; err != nil {
+				Updates(map[string]interface{}{
+					"received_qty":    item.ReceivedQty,
+					"discrepancy_qty": item.DiscrepancyQty,
+				}).Error; err != nil {
 				return err
 			}
 		}
@@ -453,7 +486,7 @@ func (r *repository) Update(id, businessID uuid.UUID, supplierID uuid.UUID, loca
 			return ErrAlreadyReceived
 		}
 		for _, item := range purchase.Items {
-			if item.ReceivedQty > 0 {
+			if item.ReceivedQty > 0 || item.DiscrepancyQty > 0 {
 				return ErrPurchasePartiallyReceived
 			}
 		}
@@ -486,6 +519,7 @@ func (r *repository) Update(id, businessID uuid.UUID, supplierID uuid.UUID, loca
 		for i := range items {
 			items[i].PurchaseID = purchase.ID
 			items[i].ReceivedQty = 0
+			items[i].DiscrepancyQty = 0
 			total += items[i].Subtotal
 		}
 		if amountPaid < 0 || amountPaid > total {
@@ -527,7 +561,7 @@ func (r *repository) Delete(id, businessID uuid.UUID) error {
 			return ErrAlreadyReceived
 		}
 		for _, item := range purchase.Items {
-			if item.ReceivedQty > 0 {
+			if item.ReceivedQty > 0 || item.DiscrepancyQty > 0 {
 				return ErrPurchasePartiallyReceived
 			}
 		}

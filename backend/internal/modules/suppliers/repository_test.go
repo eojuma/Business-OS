@@ -951,3 +951,173 @@ func TestPaginatedOffset(t *testing.T) {
 		})
 	}
 }
+
+type scorecardLine struct {
+	ProductID      uuid.UUID
+	Quantity       int64
+	UnitCost       int64
+	ReceivedQty    int64
+	DiscrepancyQty int64
+}
+
+func insertScorecardPurchase(t *testing.T, db *gorm.DB, businessID, supplierID uuid.UUID, expected, received time.Time, status string, createdAt time.Time, lines []scorecardLine) {
+	t.Helper()
+
+	locationID, err := locations.NewRepository(db).Resolve(businessID, nil)
+	if err != nil {
+		t.Fatalf("resolve location: %v", err)
+	}
+	purchase := map[string]interface{}{
+		"business_id":  businessID,
+		"location_id":  locationID,
+		"supplier_id":  supplierID,
+		"po_number":    "PO-TEST-" + uuid.New().String()[:8],
+		"status":       status,
+		"total_amount": 1000,
+		"expected_at":  expected,
+		"created_at":   createdAt,
+	}
+	if status == "received" {
+		purchase["received_at"] = received
+	}
+	if err := db.Table("purchases").Create(purchase).Error; err != nil {
+		t.Fatalf("create purchase: %v", err)
+	}
+	var purchaseIDText string
+	if err := db.Table("purchases").Select("id").Where("po_number = ?", purchase["po_number"]).Scan(&purchaseIDText).Error; err != nil {
+		t.Fatalf("find purchase id: %v", err)
+	}
+	purchaseID, err := uuid.Parse(purchaseIDText)
+	if err != nil {
+		t.Fatalf("parse purchase id: %v", err)
+	}
+	for _, line := range lines {
+		if err := db.Exec(`
+			INSERT INTO purchase_line_items
+				(purchase_id, product_id, quantity, unit_cost, subtotal,
+				 received_qty, discrepancy_qty, net_unit_cost, net_amount)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			purchaseID, line.ProductID, line.Quantity, line.UnitCost, line.UnitCost*line.Quantity,
+			line.ReceivedQty, line.DiscrepancyQty, line.UnitCost, line.UnitCost*line.ReceivedQty,
+		).Error; err != nil {
+			t.Fatalf("create line item: %v", err)
+		}
+	}
+}
+
+func TestRepositoryGetScorecardData(t *testing.T) {
+	db, businessID := setupTestDB(t)
+	repo := NewRepository(db)
+
+	supplier := &Supplier{BusinessID: businessID, Name: "Scorecard Supplier"}
+	if err := db.Create(supplier).Error; err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+	productA := uuid.New()
+	productB := uuid.New()
+	for _, product := range []struct {
+		id   uuid.UUID
+		name string
+	}{{productA, "Alpha"}, {productB, "Beta"}} {
+		if err := db.Exec(`INSERT INTO products (id, business_id, name, unit, price) VALUES (?, ?, ?, 'unit', 0)`,
+			product.id, businessID, product.name).Error; err != nil {
+			t.Fatalf("create product: %v", err)
+		}
+	}
+
+	// On time, with rejected units.
+	insertScorecardPurchase(t, db, businessID, supplier.ID,
+		time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 10, 10, 15, 0, 0, 0, time.UTC),
+		"received", time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC),
+		[]scorecardLine{
+			{ProductID: productA, Quantity: 10, UnitCost: 100, ReceivedQty: 8, DiscrepancyQty: 2},
+			{ProductID: productB, Quantity: 5, UnitCost: 50, ReceivedQty: 5},
+		})
+	// Late by three calendar days.
+	insertScorecardPurchase(t, db, businessID, supplier.ID,
+		time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 10, 23, 8, 0, 0, 0, time.UTC),
+		"received", time.Date(2026, 10, 15, 0, 0, 0, 0, time.UTC),
+		[]scorecardLine{
+			{ProductID: productA, Quantity: 10, UnitCost: 120, ReceivedQty: 10},
+		})
+	// Overdue and still open.
+	insertScorecardPurchase(t, db, businessID, supplier.ID,
+		time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC),
+		time.Time{}, "draft", time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC),
+		[]scorecardLine{
+			{ProductID: productB, Quantity: 3, UnitCost: 50},
+		})
+
+	data, err := repo.GetScorecardData(context.Background(), businessID, supplier.ID,
+		time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("GetScorecardData: %v", err)
+	}
+
+	if data.Delivery.Evaluated != 2 || data.Delivery.OnTime != 1 || data.Delivery.Late != 1 {
+		t.Fatalf("delivery = %+v, want 2 evaluated, 1 on time, 1 late", data.Delivery)
+	}
+	if data.Delivery.DaysLate != 3 {
+		t.Fatalf("days late = %d, want 3", data.Delivery.DaysLate)
+	}
+	if data.Delivery.Pending != 1 {
+		t.Fatalf("pending = %d, want 1", data.Delivery.Pending)
+	}
+
+	if len(data.PriceLines) != 3 {
+		t.Fatalf("price lines = %d, want 3", len(data.PriceLines))
+	}
+	if data.PriceLines[0].ProductID != productA || data.PriceLines[0].UnitCost != 100 || data.PriceLines[0].Quantity != 8 {
+		t.Fatalf("first price line = %+v", data.PriceLines[0])
+	}
+	if data.PriceLines[1].ProductID != productA || data.PriceLines[1].UnitCost != 120 {
+		t.Fatalf("second price line = %+v", data.PriceLines[1])
+	}
+
+	if data.Quality.OrderedUnits != 25 || data.Quality.RejectedUnits != 2 {
+		t.Fatalf("quality = %+v, want 25 ordered and 2 rejected", data.Quality)
+	}
+	if len(data.DeliveryTrends) != 1 || data.DeliveryTrends[0].Delivered != 2 || data.DeliveryTrends[0].OnTime != 1 {
+		t.Fatalf("delivery trends = %+v", data.DeliveryTrends)
+	}
+	if len(data.QualityTrends) != 1 || data.QualityTrends[0].OrderedUnits != 25 || data.QualityTrends[0].RejectedUnits != 2 {
+		t.Fatalf("quality trends = %+v", data.QualityTrends)
+	}
+}
+
+func TestRepositoryUpdateQuality(t *testing.T) {
+	db, businessID := setupTestDB(t)
+	repo := NewRepository(db)
+
+	supplier := &Supplier{BusinessID: businessID, Name: "Quality Supplier"}
+	if err := db.Create(supplier).Error; err != nil {
+		t.Fatalf("create supplier: %v", err)
+	}
+
+	rating := 4
+	updated, err := repo.UpdateQuality(supplier.ID, businessID, &rating, "  Consistent grading  ")
+	if err != nil {
+		t.Fatalf("UpdateQuality: %v", err)
+	}
+	if updated.QualityRating == nil || *updated.QualityRating != 4 {
+		t.Fatalf("rating = %v, want 4", updated.QualityRating)
+	}
+	if updated.QualityNote != "Consistent grading" {
+		t.Fatalf("note = %q, want trimmed note", updated.QualityNote)
+	}
+
+	cleared, err := repo.UpdateQuality(supplier.ID, businessID, nil, "")
+	if err != nil {
+		t.Fatalf("clear quality: %v", err)
+	}
+	if cleared.QualityRating != nil {
+		t.Fatalf("rating = %v, want nil", cleared.QualityRating)
+	}
+
+	if _, err := repo.UpdateQuality(uuid.New(), businessID, &rating, ""); err != ErrSupplierNotFound {
+		t.Fatalf("error = %v, want %v", err, ErrSupplierNotFound)
+	}
+}

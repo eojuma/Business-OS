@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/pricing"
 	"github.com/businessos/backend/internal/shared/middleware"
 	"github.com/businessos/backend/internal/shared/response"
 	"github.com/gin-gonic/gin"
@@ -36,6 +37,8 @@ type createSaleRequest struct {
 	WalkIn         *walkInRequest    `json:"walk_in"`
 	SaleType       string            `json:"sale_type"`
 	Discount       int64             `json:"discount"`
+	PromoCode      string            `json:"promo_code"`
+	LoyaltyPoints  int64             `json:"loyalty_points"`
 	Note           string            `json:"note"`
 	DueDate        *string           `json:"due_date"`
 	ValidUntil     *string           `json:"valid_until"`
@@ -53,17 +56,11 @@ type updateStatusRequest struct {
 	Status string `json:"status" binding:"required"`
 }
 
-func (h *Handler) Create(c *gin.Context) {
-	businessID, err := middleware.CurrentBusinessID(c)
-	if err != nil {
-		response.Error(c, http.StatusUnauthorized, err.Error())
-		return
-	}
-
+func parseCreateSaleRequest(c *gin.Context, businessID uuid.UUID) (CreateSaleInput, bool) {
 	var req createSaleRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.Error(c, http.StatusBadRequest, err.Error())
-		return
+		return CreateSaleInput{}, false
 	}
 
 	var locationID *uuid.UUID
@@ -71,7 +68,7 @@ func (h *Handler) Create(c *gin.Context) {
 		parsed, err := uuid.Parse(*req.LocationID)
 		if err != nil {
 			response.Error(c, http.StatusBadRequest, "invalid location_id")
-			return
+			return CreateSaleInput{}, false
 		}
 		locationID = &parsed
 	}
@@ -81,7 +78,7 @@ func (h *Handler) Create(c *gin.Context) {
 		parsed, err := uuid.Parse(*req.CustomerID)
 		if err != nil {
 			response.Error(c, http.StatusBadRequest, "invalid customer_id")
-			return
+			return CreateSaleInput{}, false
 		}
 		customerID = &parsed
 	}
@@ -91,7 +88,7 @@ func (h *Handler) Create(c *gin.Context) {
 		productID, err := uuid.Parse(item.ProductID)
 		if err != nil {
 			response.Error(c, http.StatusBadRequest, "invalid product_id")
-			return
+			return CreateSaleInput{}, false
 		}
 		items = append(items, SaleItemInput{
 			ProductID: productID,
@@ -104,7 +101,7 @@ func (h *Handler) Create(c *gin.Context) {
 		parsed, err := parseSaleDate(*req.DueDate)
 		if err != nil {
 			response.Error(c, http.StatusBadRequest, "invalid due_date")
-			return
+			return CreateSaleInput{}, false
 		}
 		dueDate = &parsed
 	}
@@ -114,7 +111,7 @@ func (h *Handler) Create(c *gin.Context) {
 		parsed, err := parseSaleDate(*req.ValidUntil)
 		if err != nil {
 			response.Error(c, http.StatusBadRequest, "invalid valid_until")
-			return
+			return CreateSaleInput{}, false
 		}
 		validUntil = &parsed
 	}
@@ -128,36 +125,92 @@ func (h *Handler) Create(c *gin.Context) {
 		}
 	}
 
-	sale, err := h.service.CreateSale(CreateSaleInput{
+	return CreateSaleInput{
 		BusinessID:     businessID,
 		CustomerID:     customerID,
 		LocationID:     locationID,
 		WalkIn:         walkIn,
 		SaleType:       SaleType(req.SaleType),
 		Discount:       req.Discount,
+		PromoCode:      req.PromoCode,
+		LoyaltyPoints:  req.LoyaltyPoints,
 		Note:           req.Note,
 		InvoiceDueDate: dueDate,
 		ValidUntil:     validUntil,
 		OverrideCredit: req.OverrideCredit,
 		Items:          items,
-	})
+	}, true
+}
+
+func writeSaleWriteError(c *gin.Context, err error) {
+	var pricingErr *PricingError
+	switch {
+	case errors.As(err, &pricingErr):
+		response.Error(c, http.StatusBadRequest, pricingErr.Error())
+	case errors.Is(err, pricing.ErrPromoExhausted), errors.Is(err, pricing.ErrInsufficientLoyaltyPoints):
+		response.Error(c, http.StatusConflict, err.Error())
+	case errors.Is(err, ErrEmptySale),
+		errors.Is(err, ErrProductNotFound),
+		errors.Is(err, ErrInsufficientStock),
+		errors.Is(err, ErrCreditLimitExceeded),
+		errors.Is(err, ErrCreditHold),
+		errors.Is(err, ErrInvalidSaleItem),
+		errors.Is(err, ErrInvalidDiscount),
+		errors.Is(err, ErrInvalidSaleType),
+		errors.Is(err, ErrCreditNeedsCustomer),
+		errors.Is(err, ErrCustomerResolveFailed):
+		response.Error(c, http.StatusBadRequest, err.Error())
+	default:
+		response.Error(c, http.StatusInternalServerError, "failed to record sale")
+	}
+}
+
+func (h *Handler) Create(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
 	if err != nil {
-		switch {
-		case errors.Is(err, ErrEmptySale):
-			response.Error(c, http.StatusBadRequest, err.Error())
-		case errors.Is(err, ErrProductNotFound):
-			response.Error(c, http.StatusBadRequest, err.Error())
-		case errors.Is(err, ErrInsufficientStock):
-			response.Error(c, http.StatusBadRequest, err.Error())
-		case errors.Is(err, ErrCreditLimitExceeded), errors.Is(err, ErrCreditHold), errors.Is(err, ErrInvalidSaleItem), errors.Is(err, ErrInvalidDiscount), errors.Is(err, ErrInvalidSaleType), errors.Is(err, ErrCreditNeedsCustomer), errors.Is(err, ErrCustomerResolveFailed):
-			response.Error(c, http.StatusBadRequest, err.Error())
-		default:
-			response.Error(c, http.StatusInternalServerError, "failed to record sale")
-		}
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+	input, ok := parseCreateSaleRequest(c, businessID)
+	if !ok {
 		return
 	}
 
+	sale, err := h.service.CreateSale(input)
+	if err != nil {
+		writeSaleWriteError(c, err)
+		return
+	}
 	response.Success(c, http.StatusCreated, sale)
+}
+
+// Preview prices a sale without persisting it. Invalid promo codes and loyalty
+// requests return validation messages in the quote rather than an HTTP error.
+func (h *Handler) Preview(c *gin.Context) {
+	businessID, err := middleware.CurrentBusinessID(c)
+	if err != nil {
+		response.Error(c, http.StatusUnauthorized, err.Error())
+		return
+	}
+	input, ok := parseCreateSaleRequest(c, businessID)
+	if !ok {
+		return
+	}
+	quote, err := h.service.Preview(input)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrEmptySale),
+			errors.Is(err, ErrProductNotFound),
+			errors.Is(err, ErrInvalidSaleItem),
+			errors.Is(err, ErrInvalidSaleType),
+			errors.Is(err, ErrCreditNeedsCustomer):
+			response.Error(c, http.StatusBadRequest, err.Error())
+		default:
+			response.Error(c, http.StatusInternalServerError, "failed to preview sale")
+		}
+		return
+	}
+	response.Success(c, http.StatusOK, quote)
 }
 
 func (h *Handler) Get(c *gin.Context) {

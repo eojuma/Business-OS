@@ -65,7 +65,7 @@ func (r *testRepository) GetPricing(businessID, productID uuid.UUID) (Pricing, e
 	if !ok || p.BusinessID != businessID {
 		return Pricing{}, gorm.ErrRecordNotFound
 	}
-	return Pricing{Name: p.Name, Price: p.Price, CostPrice: p.CostPrice, TaxRateID: p.TaxRateID, TaxName: p.TaxName, TaxRateBps: p.TaxRateBps, PriceIncludesTax: p.PriceIncludesTax}, nil
+	return Pricing{Name: p.Name, Category: p.Category, Price: p.Price, CostPrice: p.CostPrice, TaxRateID: p.TaxRateID, TaxName: p.TaxName, TaxRateBps: p.TaxRateBps, PriceIncludesTax: p.PriceIncludesTax}, nil
 }
 
 func (r *testRepository) ValidateTaxRate(uuid.UUID, uuid.UUID) (bool, error) { return true, nil }

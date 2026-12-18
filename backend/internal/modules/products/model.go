@@ -39,6 +39,7 @@ type Product struct {
 // Pricing is the narrow tax-aware view sales and purchases need.
 type Pricing struct {
 	Name             string
+	Category         string
 	Price            int64
 	CostPrice        int64
 	TaxRateID        *uuid.UUID

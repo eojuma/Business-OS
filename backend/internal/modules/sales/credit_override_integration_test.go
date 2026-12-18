@@ -23,7 +23,7 @@ func TestCreditSaleHonoursHoldAndOverride(t *testing.T) {
 	items := []SaleLineItem{{ProductID: product.ID, Quantity: 1, UnitPrice: 1000, Subtotal: 1000}}
 
 	held := &Sale{BusinessID: businessID, CustomerID: &customer.ID, SaleType: SaleTypeCredit, TotalAmount: 1000}
-	if err := NewRepository(db).CreateSale(held, items, noopInventory{}, customerCharger); !errors.Is(err, customers.ErrCreditHold) {
+	if err := NewRepository(db).CreateSale(held, items, noopInventory{}, customerCharger, nil); !errors.Is(err, customers.ErrCreditHold) {
 		t.Fatalf("held sale err = %v, want ErrCreditHold", err)
 	}
 
@@ -32,7 +32,7 @@ func TestCreditSaleHonoursHoldAndOverride(t *testing.T) {
 		BusinessID: businessID, CustomerID: &customer.ID, SaleType: SaleTypeCredit,
 		TotalAmount: 1000, AllowCreditOverride: true,
 	}
-	if err := NewRepository(db).CreateSale(allowed, overrideItems, noopInventory{}, customerCharger); err != nil {
+	if err := NewRepository(db).CreateSale(allowed, overrideItems, noopInventory{}, customerCharger, nil); err != nil {
 		t.Fatalf("override sale should succeed: %v", err)
 	}
 }

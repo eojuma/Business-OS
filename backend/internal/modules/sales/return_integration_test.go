@@ -29,7 +29,7 @@ func seedReturnSale(t *testing.T, db *gorm.DB, businessID uuid.UUID, discount in
 		{ProductID: product.ID, Quantity: 1, UnitPrice: 1000, UnitCost: 400, Subtotal: 1000},
 		{ProductID: product.ID, Quantity: 1, UnitPrice: 1000, UnitCost: 400, Subtotal: 1000},
 	}
-	if err := NewRepository(db).CreateSale(sale, items, noopInventory{}, noopCustomerCharger{}); err != nil {
+	if err := NewRepository(db).CreateSale(sale, items, noopInventory{}, noopCustomerCharger{}, nil); err != nil {
 		t.Fatalf("create sale: %v", err)
 	}
 	return sale, items, product.ID, customer.ID

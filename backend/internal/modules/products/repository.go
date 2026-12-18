@@ -47,7 +47,7 @@ func (r *repository) FindByID(id, businessID uuid.UUID) (*Product, error) {
 
 func (r *repository) GetPricing(businessID, productID uuid.UUID) (Pricing, error) {
 	var p Product
-	err := r.db.Select("name", "price", "cost_price", "tax_rate_id", "price_includes_tax").
+	err := r.db.Select("name", "category", "price", "cost_price", "tax_rate_id", "price_includes_tax").
 		Where("id = ? AND business_id = ?", productID, businessID).
 		First(&p).Error
 	if err != nil {
@@ -55,6 +55,7 @@ func (r *repository) GetPricing(businessID, productID uuid.UUID) (Pricing, error
 	}
 	pricing := Pricing{
 		Name:             p.Name,
+		Category:         p.Category,
 		Price:            p.Price,
 		CostPrice:        p.CostPrice,
 		TaxRateID:        p.TaxRateID,

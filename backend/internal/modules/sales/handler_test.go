@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/pricing"
 	"github.com/businessos/backend/internal/shared/middleware"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -37,18 +38,39 @@ func TestParseSaleDate(t *testing.T) {
 }
 
 type fakeSaleService struct {
-	convertErr error
-	statusErr  error
-	listErr    error
-	converted  *Sale
-	listFilter ListFilter
-	returnErr  error
-	returns    []Return
-	returnByID *Return
+	convertErr   error
+	statusErr    error
+	listErr      error
+	createErr    error
+	previewErr   error
+	createInput  CreateSaleInput
+	previewInput CreateSaleInput
+	converted    *Sale
+	listFilter   ListFilter
+	returnErr    error
+	returns      []Return
+	returnByID   *Return
+	quote        *pricing.Quote
 }
 
-func (f *fakeSaleService) CreateSale(CreateSaleInput) (*Sale, error) { return nil, nil }
-func (f *fakeSaleService) Get(uuid.UUID, uuid.UUID) (*Sale, error)   { return nil, nil }
+func (f *fakeSaleService) CreateSale(input CreateSaleInput) (*Sale, error) {
+	f.createInput = input
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	return &Sale{ID: uuid.New()}, nil
+}
+func (f *fakeSaleService) Preview(input CreateSaleInput) (*pricing.Quote, error) {
+	f.previewInput = input
+	if f.previewErr != nil {
+		return nil, f.previewErr
+	}
+	if f.quote != nil {
+		return f.quote, nil
+	}
+	return &pricing.Quote{}, nil
+}
+func (f *fakeSaleService) Get(uuid.UUID, uuid.UUID) (*Sale, error) { return nil, nil }
 func (f *fakeSaleService) List(_ uuid.UUID, filter ListFilter) ([]Sale, error) {
 	f.listFilter = filter
 	return nil, f.listErr
@@ -203,5 +225,74 @@ func TestHandlerListReturnsOK(t *testing.T) {
 	w := runSaleHandler(t, h.ListReturns, http.MethodGet, "/", "", uuid.New())
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", w.Code)
+	}
+}
+
+func TestHandlerCreateParsesPricingFields(t *testing.T) {
+	productID := uuid.New()
+	customerID := uuid.New()
+	svc := &fakeSaleService{}
+	h := NewHandler(svc)
+	body := `{"sale_type":"cash","customer_id":"` + customerID.String() +
+		`","discount":100,"promo_code":" save10 ","loyalty_points":20,"items":[{"product_id":"` +
+		productID.String() + `","quantity":2}]}`
+	w := runSaleHandler(t, h.Create, http.MethodPost, "/", body, uuid.New())
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+	if svc.createInput.PromoCode != " save10 " || svc.createInput.LoyaltyPoints != 20 ||
+		svc.createInput.Discount != 100 || svc.createInput.CustomerID == nil ||
+		*svc.createInput.CustomerID != customerID {
+		t.Fatalf("create input = %+v", svc.createInput)
+	}
+	if len(svc.createInput.Items) != 1 || svc.createInput.Items[0].Quantity != 2 ||
+		svc.createInput.Items[0].ProductID != productID {
+		t.Fatalf("items = %+v", svc.createInput.Items)
+	}
+}
+
+func TestHandlerPreviewRoutesAndErrors(t *testing.T) {
+	productID := uuid.New()
+	svc := &fakeSaleService{quote: &pricing.Quote{
+		Total: 900, Messages: []string{"Promo code NOPE was not found."},
+	}}
+	h := NewHandler(svc)
+	body := `{"sale_type":"cash","discount":50,"promo_code":"NOPE","loyalty_points":10,"items":[{"product_id":"` +
+		productID.String() + `","quantity":1}]}`
+	w := runSaleHandler(t, h.Preview, http.MethodPost, "/", body, uuid.New())
+	if w.Code != http.StatusOK {
+		t.Fatalf("preview status = %d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "Promo code NOPE was not found.") {
+		t.Fatalf("preview body = %s", w.Body.String())
+	}
+	if svc.previewInput.Discount != 50 || svc.previewInput.PromoCode != "NOPE" || svc.previewInput.LoyaltyPoints != 10 {
+		t.Fatalf("preview input = %+v", svc.previewInput)
+	}
+
+	svc.previewErr = ErrEmptySale
+	w = runSaleHandler(t, h.Preview, http.MethodPost, "/", body, uuid.New())
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("empty preview status = %d, want 400", w.Code)
+	}
+}
+
+func TestHandlerCreateMapsPricingErrors(t *testing.T) {
+	productID := uuid.New()
+	body := `{"sale_type":"cash","items":[{"product_id":"` + productID.String() + `","quantity":1}]}`
+	cases := []struct {
+		err  error
+		want int
+	}{
+		{&PricingError{Messages: []string{"bad promo"}}, http.StatusBadRequest},
+		{pricing.ErrPromoExhausted, http.StatusConflict},
+		{pricing.ErrInsufficientLoyaltyPoints, http.StatusConflict},
+	}
+	for _, tc := range cases {
+		h := NewHandler(&fakeSaleService{createErr: tc.err})
+		w := runSaleHandler(t, h.Create, http.MethodPost, "/", body, uuid.New())
+		if w.Code != tc.want {
+			t.Fatalf("%v: status = %d, want %d", tc.err, w.Code, tc.want)
+		}
 	}
 }

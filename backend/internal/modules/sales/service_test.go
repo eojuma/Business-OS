@@ -19,6 +19,8 @@ type fakeSaleRepository struct {
 	convertErr      error
 	statusTarget    QuotationStatus
 	statusErr       error
+	hook            CommitHook
+	convertedSale   *Sale
 	returned        *Return
 	returnErr       error
 	returns         []Return
@@ -27,9 +29,10 @@ type fakeSaleRepository struct {
 	getReturnErr    error
 }
 
-func (r *fakeSaleRepository) CreateSale(sale *Sale, lineItems []SaleLineItem, _ InventoryMover, _ CustomerCharger) error {
+func (r *fakeSaleRepository) CreateSale(sale *Sale, lineItems []SaleLineItem, _ InventoryMover, _ CustomerCharger, hook CommitHook) error {
 	r.created = sale
 	r.items = lineItems
+	r.hook = hook
 	return nil
 }
 
@@ -37,13 +40,15 @@ func (r *fakeSaleRepository) FindByID(_, _ uuid.UUID) (*Sale, error) { return ni
 
 func (r *fakeSaleRepository) List(_ uuid.UUID, _ ListFilter) ([]Sale, error) { return nil, nil }
 
-func (r *fakeSaleRepository) ConvertQuotation(_, _ uuid.UUID, target SaleType, due *time.Time, _ bool, _ InventoryMover, _ CustomerCharger) (*Sale, error) {
+func (r *fakeSaleRepository) ConvertQuotation(_, _ uuid.UUID, target SaleType, due *time.Time, _ bool, _ InventoryMover, _ CustomerCharger, hook CommitHook) (*Sale, error) {
 	r.convertedTarget = target
 	r.convertedDue = due
+	r.hook = hook
 	if r.convertErr != nil {
 		return nil, r.convertErr
 	}
-	return &Sale{SaleType: target}, nil
+	r.convertedSale = &Sale{SaleType: target}
+	return r.convertedSale, nil
 }
 
 func (r *fakeSaleRepository) UpdateQuotationStatus(_, _ uuid.UUID, status QuotationStatus) (*Sale, error) {
@@ -85,7 +90,7 @@ func TestCreateSaleSnapshotsExclusiveTax(t *testing.T) {
 	repo := &fakeSaleRepository{}
 	service := NewService(repo, nil, fakeProductLookup{prices: map[uuid.UUID]products.Pricing{
 		productID: {Name: testProductName, Price: 1000, CostPrice: 600, TaxName: "VAT 16%", TaxRateBps: 1600},
-	}}, nil, nil, nil)
+	}}, nil, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
 		BusinessID: uuid.New(),
@@ -108,7 +113,7 @@ func TestCreateSaleSnapshotsInclusiveTax(t *testing.T) {
 	repo := &fakeSaleRepository{}
 	service := NewService(repo, nil, fakeProductLookup{prices: map[uuid.UUID]products.Pricing{
 		productID: {Name: testProductName, Price: 1160, CostPrice: 600, TaxName: "VAT 16%", TaxRateBps: 1600, PriceIncludesTax: true},
-	}}, nil, nil, nil)
+	}}, nil, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
 		BusinessID: uuid.New(),
@@ -132,7 +137,7 @@ func TestCreateSaleIncludesProductNameAndQuantity(t *testing.T) {
 	repo := &fakeSaleRepository{}
 	service := NewService(repo, nil, fakeProductLookup{
 		names: map[uuid.UUID]string{productID: testProductName},
-	}, nil, nil, nil)
+	}, nil, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
 		BusinessID: businessID,
@@ -156,7 +161,7 @@ func TestCreateSaleIncludesProductNameAndQuantity(t *testing.T) {
 func TestCreateSaleQuotationDefaultsLifecycle(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeSaleRepository{}
-	service := NewService(repo, nil, fakeProductLookup{names: map[uuid.UUID]string{productID: testProductName}}, nil, nil, nil)
+	service := NewService(repo, nil, fakeProductLookup{names: map[uuid.UUID]string{productID: testProductName}}, nil, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
 		BusinessID: uuid.New(),
@@ -177,7 +182,7 @@ func TestCreateSaleQuotationDefaultsLifecycle(t *testing.T) {
 func TestCreateSaleCashHasNoQuotationStatus(t *testing.T) {
 	productID := uuid.New()
 	repo := &fakeSaleRepository{}
-	service := NewService(repo, nil, fakeProductLookup{names: map[uuid.UUID]string{productID: "Hammer"}}, nil, nil, nil)
+	service := NewService(repo, nil, fakeProductLookup{names: map[uuid.UUID]string{productID: "Hammer"}}, nil, nil, nil, nil)
 
 	sale, err := service.CreateSale(CreateSaleInput{
 		BusinessID: uuid.New(),
@@ -193,7 +198,7 @@ func TestCreateSaleCashHasNoQuotationStatus(t *testing.T) {
 
 func TestConvertQuotationDefaultsToCredit(t *testing.T) {
 	repo := &fakeSaleRepository{}
-	service := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil)
+	service := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil, nil)
 
 	if _, err := service.ConvertQuotation(uuid.New(), uuid.New(), ConvertInput{}); err != nil {
 		t.Fatalf("ConvertQuotation failed: %v", err)
@@ -204,7 +209,7 @@ func TestConvertQuotationDefaultsToCredit(t *testing.T) {
 }
 
 func TestConvertQuotationRejectsInvalidTarget(t *testing.T) {
-	service := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil)
+	service := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil, nil)
 	if _, err := service.ConvertQuotation(uuid.New(), uuid.New(), ConvertInput{SaleType: SaleTypeQuotation}); !errors.Is(err, ErrInvalidSaleType) {
 		t.Fatalf("err = %v, want ErrInvalidSaleType", err)
 	}
@@ -212,14 +217,14 @@ func TestConvertQuotationRejectsInvalidTarget(t *testing.T) {
 
 func TestConvertQuotationPropagatesRepoErrors(t *testing.T) {
 	repo := &fakeSaleRepository{convertErr: ErrQuotationExpired}
-	service := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil)
+	service := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil, nil)
 	if _, err := service.ConvertQuotation(uuid.New(), uuid.New(), ConvertInput{}); !errors.Is(err, ErrQuotationExpired) {
 		t.Fatalf("err = %v, want ErrQuotationExpired", err)
 	}
 }
 
 func TestUpdateQuotationStatusRejectsExpired(t *testing.T) {
-	service := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil)
+	service := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil, nil)
 	if _, err := service.UpdateQuotationStatus(uuid.New(), uuid.New(), QuotationExpired); !errors.Is(err, ErrInvalidStatusTransition) {
 		t.Fatalf("err = %v, want ErrInvalidStatusTransition", err)
 	}
@@ -227,7 +232,7 @@ func TestUpdateQuotationStatusRejectsExpired(t *testing.T) {
 
 func TestUpdateQuotationStatusPassesThrough(t *testing.T) {
 	repo := &fakeSaleRepository{}
-	service := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil)
+	service := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil, nil)
 	if _, err := service.UpdateQuotationStatus(uuid.New(), uuid.New(), QuotationSent); err != nil {
 		t.Fatalf("UpdateQuotationStatus failed: %v", err)
 	}
@@ -237,7 +242,7 @@ func TestUpdateQuotationStatusPassesThrough(t *testing.T) {
 }
 
 func TestListClientValidatesFilters(t *testing.T) {
-	service := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil)
+	service := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil, nil)
 	if _, err := service.List(uuid.New(), ListFilter{SaleType: "barter"}); !errors.Is(err, ErrInvalidSaleType) {
 		t.Fatalf("err = %v, want ErrInvalidSaleType", err)
 	}
@@ -309,7 +314,7 @@ func TestProratedRefundAmount(t *testing.T) {
 }
 
 func TestCreateReturnRejectsInvalidMethod(t *testing.T) {
-	svc := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil)
+	svc := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil, nil)
 	_, err := svc.CreateReturn(uuid.New(), uuid.New(), CreateReturnInput{
 		RefundMethod: "voucher",
 		Items:        []ReturnLineInput{{SaleLineItemID: uuid.New(), Quantity: 1}},
@@ -320,7 +325,7 @@ func TestCreateReturnRejectsInvalidMethod(t *testing.T) {
 }
 
 func TestCreateReturnRejectsEmptyItems(t *testing.T) {
-	svc := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil)
+	svc := NewService(&fakeSaleRepository{}, nil, fakeProductLookup{}, nil, nil, nil, nil)
 	_, err := svc.CreateReturn(uuid.New(), uuid.New(), CreateReturnInput{RefundMethod: RefundCash})
 	if !errors.Is(err, ErrInvalidReturnItem) {
 		t.Fatalf("err = %v, want ErrInvalidReturnItem", err)
@@ -329,7 +334,7 @@ func TestCreateReturnRejectsEmptyItems(t *testing.T) {
 
 func TestCreateReturnPassesInputsToRepo(t *testing.T) {
 	repo := &fakeSaleRepository{}
-	svc := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil)
+	svc := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil, nil)
 	saleID, businessID := uuid.New(), uuid.New()
 
 	ret, err := svc.CreateReturn(saleID, businessID, CreateReturnInput{
@@ -351,7 +356,7 @@ func TestCreateReturnPassesInputsToRepo(t *testing.T) {
 
 func TestCreateReturnPropagatesRepoError(t *testing.T) {
 	repo := &fakeSaleRepository{returnErr: ErrOverReturn}
-	svc := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil)
+	svc := NewService(repo, nil, fakeProductLookup{}, nil, nil, nil, nil)
 	_, err := svc.CreateReturn(uuid.New(), uuid.New(), CreateReturnInput{
 		RefundMethod: RefundCash,
 		Items:        []ReturnLineInput{{SaleLineItemID: uuid.New(), Quantity: 99}},

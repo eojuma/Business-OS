@@ -37,7 +37,7 @@ func seedQuotation(t *testing.T, db *gorm.DB, businessID uuid.UUID, validUntil t
 		{ProductID: product.ID, Quantity: 1, UnitPrice: 1000, UnitCost: 400, Subtotal: 1000},
 		{ProductID: product.ID, Quantity: 1, UnitPrice: 1000, UnitCost: 400, Subtotal: 1000},
 	}
-	if err := NewRepository(db).CreateSale(quotation, lines, noopInventory{}, noopCustomerCharger{}); err != nil {
+	if err := NewRepository(db).CreateSale(quotation, lines, noopInventory{}, noopCustomerCharger{}, nil); err != nil {
 		t.Fatalf("create quotation: %v", err)
 	}
 	return quotation, product.ID, customer.ID
@@ -48,7 +48,7 @@ func TestRepositoryConvertQuotationPreservesPricingAndPreventsDouble(t *testing.
 	quotation, _, _ := seedQuotation(t, db, businessID, time.Now().AddDate(0, 0, 7))
 	repo := NewRepository(db)
 
-	child, err := repo.ConvertQuotation(quotation.ID, businessID, SaleTypeCredit, nil, false, noopInventory{}, noopCustomerCharger{})
+	child, err := repo.ConvertQuotation(quotation.ID, businessID, SaleTypeCredit, nil, false, noopInventory{}, noopCustomerCharger{}, nil)
 	if err != nil {
 		t.Fatalf("convert quotation: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestRepositoryConvertQuotationPreservesPricingAndPreventsDouble(t *testing.
 		t.Fatalf("quotation converted_sale_id = %v, want %s", loaded.ConvertedSaleID, child.ID)
 	}
 
-	if _, err := repo.ConvertQuotation(quotation.ID, businessID, SaleTypeCredit, nil, false, noopInventory{}, noopCustomerCharger{}); !errors.Is(err, ErrAlreadyConverted) {
+	if _, err := repo.ConvertQuotation(quotation.ID, businessID, SaleTypeCredit, nil, false, noopInventory{}, noopCustomerCharger{}, nil); !errors.Is(err, ErrAlreadyConverted) {
 		t.Fatalf("second convert err = %v, want ErrAlreadyConverted", err)
 	}
 }
@@ -93,7 +93,7 @@ func TestRepositoryConvertQuotationCashInvoiceIsPaid(t *testing.T) {
 	db, businessID := setupSalesInvoiceTestDB(t)
 	quotation, _, _ := seedQuotation(t, db, businessID, time.Now().AddDate(0, 0, 7))
 
-	child, err := NewRepository(db).ConvertQuotation(quotation.ID, businessID, SaleTypeCash, nil, false, noopInventory{}, noopCustomerCharger{})
+	child, err := NewRepository(db).ConvertQuotation(quotation.ID, businessID, SaleTypeCash, nil, false, noopInventory{}, noopCustomerCharger{}, nil)
 	if err != nil {
 		t.Fatalf("convert to cash: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestRepositoryConvertExpiredQuotationRejected(t *testing.T) {
 	db, businessID := setupSalesInvoiceTestDB(t)
 	quotation, _, _ := seedQuotation(t, db, businessID, time.Now().Add(-time.Hour))
 
-	_, err := NewRepository(db).ConvertQuotation(quotation.ID, businessID, SaleTypeCredit, nil, false, noopInventory{}, noopCustomerCharger{})
+	_, err := NewRepository(db).ConvertQuotation(quotation.ID, businessID, SaleTypeCredit, nil, false, noopInventory{}, noopCustomerCharger{}, nil)
 	if !errors.Is(err, ErrQuotationExpired) {
 		t.Fatalf("err = %v, want ErrQuotationExpired", err)
 	}

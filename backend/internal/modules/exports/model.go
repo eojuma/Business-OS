@@ -28,19 +28,26 @@ type ProductRow struct {
 
 // SaleRow is one sale row in the sales CSV export.
 type SaleRow struct {
-	ID            uuid.UUID  `gorm:"column:id"`
-	CreatedAt     time.Time  `gorm:"column:created_at"`
-	SaleType      string     `gorm:"column:sale_type"`
-	Status        string     `gorm:"column:status"`
-	ValidUntil    *time.Time `gorm:"column:valid_until"`
-	InvoiceNumber string     `gorm:"column:invoice_number"`
-	CustomerName  string     `gorm:"column:customer_name"`
-	CustomerPhone string     `gorm:"column:customer_phone"`
-	LocationName  string     `gorm:"column:location_name"`
-	TotalAmount   int64      `gorm:"column:total_amount"`
-	TaxAmount     int64      `gorm:"column:tax_amount"`
-	Discount      int64      `gorm:"column:discount"`
-	Note          string     `gorm:"column:note"`
+	ID                    uuid.UUID  `gorm:"column:id"`
+	CreatedAt             time.Time  `gorm:"column:created_at"`
+	SaleType              string     `gorm:"column:sale_type"`
+	Status                string     `gorm:"column:status"`
+	ValidUntil            *time.Time `gorm:"column:valid_until"`
+	InvoiceNumber         string     `gorm:"column:invoice_number"`
+	CustomerName          string     `gorm:"column:customer_name"`
+	CustomerPhone         string     `gorm:"column:customer_phone"`
+	LocationName          string     `gorm:"column:location_name"`
+	TotalAmount           int64      `gorm:"column:total_amount"`
+	TaxAmount             int64      `gorm:"column:tax_amount"`
+	Discount              int64      `gorm:"column:discount"`
+	PromoCode             string     `gorm:"column:promo_code"`
+	RuleDiscount          int64      `gorm:"column:rule_discount"`
+	PromoDiscount         int64      `gorm:"column:promo_discount"`
+	LoyaltyDiscount       int64      `gorm:"column:loyalty_discount"`
+	ManualDiscount        int64      `gorm:"column:manual_discount"`
+	LoyaltyPointsRedeemed int64      `gorm:"column:loyalty_points_redeemed"`
+	LoyaltyPointsEarned   int64      `gorm:"column:loyalty_points_earned"`
+	Note                  string     `gorm:"column:note"`
 }
 
 // PurchaseRow is one purchase order row in the purchases CSV export.

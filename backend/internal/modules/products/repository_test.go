@@ -258,6 +258,7 @@ func TestRepositoryGetPricing(t *testing.T) {
 	product := &Product{
 		BusinessID: businessID,
 		Name:       "Priced Product",
+		Category:   "Building",
 		Price:      25000,
 		CostPrice:  15000,
 	}
@@ -269,6 +270,9 @@ func TestRepositoryGetPricing(t *testing.T) {
 	}
 	if pricing.Name != "Priced Product" {
 		t.Fatalf("name = %q, want %q", pricing.Name, "Priced Product")
+	}
+	if pricing.Category != "Building" {
+		t.Fatalf("category = %q, want Building", pricing.Category)
 	}
 	if pricing.Price != 25000 {
 		t.Fatalf("price = %v, want 25000", pricing.Price)

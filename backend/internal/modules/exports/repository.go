@@ -67,7 +67,9 @@ func (r *repository) StreamSales(ctx context.Context, businessID uuid.UUID, filt
 		Select(`s.id, s.created_at, s.sale_type, COALESCE(s.status, '') AS status, s.valid_until,
 			COALESCE(i.invoice_number, '') AS invoice_number, COALESCE(c.name, '') AS customer_name,
 			COALESCE(c.phone, '') AS customer_phone, COALESCE(l.name, '') AS location_name,
-			s.total_amount, s.tax_amount, s.discount, s.note`).
+			s.total_amount, s.tax_amount, s.discount, s.promo_code,
+			s.rule_discount, s.promo_discount, s.loyalty_discount, s.manual_discount,
+			s.loyalty_points_redeemed, s.loyalty_points_earned, s.note`).
 		Joins("LEFT JOIN customers c ON c.id = s.customer_id").
 		Joins("LEFT JOIN locations l ON l.id = s.location_id").
 		Joins("LEFT JOIN invoices i ON i.sale_id = s.id").

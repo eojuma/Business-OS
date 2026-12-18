@@ -7,6 +7,7 @@ import (
 	"github.com/businessos/backend/internal/modules/customers"
 	"github.com/businessos/backend/internal/modules/inventory"
 	"github.com/businessos/backend/internal/modules/notifications"
+	"github.com/businessos/backend/internal/modules/pricing"
 	"github.com/businessos/backend/internal/modules/products"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -76,12 +77,14 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 	customerCharger := &customerAdapter{svc: customersSvc}
 	customerResolver := &customerResolverAdapter{svc: customersSvc}
 
-	svc := NewService(repo, inventoryMover, productsRepo, customerCharger, notifications.NewGenerator(db), customerResolver)
+	pricingSvc := pricing.NewService(pricing.NewRepository(db))
+	svc := NewService(repo, inventoryMover, productsRepo, customerCharger, notifications.NewGenerator(db), customerResolver, pricingSvc)
 	handler := NewHandler(svc)
 
 	group := rg.Group("/sales")
 	{
 		group.POST("", handler.Create)
+		group.POST("/preview", handler.Preview)
 		group.GET("", handler.List)
 		group.GET("/:id", handler.Get)
 		group.POST("/:id/convert", handler.Convert)

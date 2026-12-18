@@ -19,6 +19,7 @@ import (
 	"github.com/businessos/backend/internal/modules/locations"
 	"github.com/businessos/backend/internal/modules/notifications"
 	"github.com/businessos/backend/internal/modules/payments"
+	"github.com/businessos/backend/internal/modules/pricing"
 	"github.com/businessos/backend/internal/modules/products"
 	"github.com/businessos/backend/internal/modules/purchases"
 	"github.com/businessos/backend/internal/modules/receipts"
@@ -67,6 +68,7 @@ func New(db *gorm.DB, cfg *config.Config) (*gin.Engine, func(context.Context)) {
 		exports.RegisterRoutes(protected, db, cfg)
 		suppliers.RegisterRoutes(protected, db, cfg)
 		taxrates.RegisterRoutes(protected, db, cfg)
+		pricing.RegisterRoutes(protected, db, cfg)
 		sales.RegisterRoutes(protected, db, cfg)
 		purchases.RegisterRoutes(protected, db, cfg)
 		deliveries.RegisterRoutes(protected, db, cfg)

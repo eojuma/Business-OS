@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import { PageHeader, formatMoney } from "@/components/app-shell";
@@ -13,6 +13,12 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
 import { addScannedSaleItem } from "@/lib/scan";
 import { computeTaxLine, formatTaxRate } from "@/lib/tax";
+import {
+  buildSaleRequest,
+  majorToCents,
+  quoteDiscountLines,
+  type PriceQuote,
+} from "@/lib/pricing";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Minus, Plus, Printer, Search, Trash2 } from "lucide-react";
 
@@ -55,13 +61,23 @@ interface RecordedSale {
   total_amount: number;
   tax_amount: number;
   discount: number;
+  promo_code?: string;
+  rule_discount?: number;
+  promo_discount?: number;
+  loyalty_discount?: number;
+  manual_discount?: number;
+  loyalty_points_redeemed?: number;
+  loyalty_points_earned?: number;
   created_at: string;
   valid_until?: string;
   line_items?: {
     product_id: string;
+    product_name?: string;
     quantity: number;
     unit_price: number;
     subtotal: number;
+    discount_amount?: number;
+    discount_rule_name?: string;
     net_amount: number;
     tax_amount: number;
     tax_name?: string;
@@ -114,6 +130,13 @@ function SalesContent() {
   const [walkInPhone, setWalkInPhone] = useState("");
   const [walkInEmail, setWalkInEmail] = useState("");
   const [note, setNote] = useState("");
+  const [manualDiscount, setManualDiscount] = useState("");
+  const [promoCode, setPromoCode] = useState("");
+  const [loyaltyPoints, setLoyaltyPoints] = useState("");
+  const [quote, setQuote] = useState<PriceQuote | null>(null);
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [quoteError, setQuoteError] = useState("");
+  const previewSeq = useRef(0);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
   const [receipt, setReceipt] = useState<RecordedSale | null>(null);
@@ -189,6 +212,92 @@ function SalesContent() {
     return sum + computeTaxLine(product.price, item.quantity, product.tax_rate_bps || 0, product.price_includes_tax).gross;
   }, 0);
 
+  const manualDiscountCents = useMemo(() => {
+    if (manualDiscount.trim() === "") return 0;
+    return majorToCents(manualDiscount);
+  }, [manualDiscount]);
+
+  const loyaltyPointsValue = useMemo(() => {
+    if (loyaltyPoints.trim() === "") return 0;
+    const value = Number(loyaltyPoints);
+    if (!Number.isInteger(value) || value < 0) return null;
+    return value;
+  }, [loyaltyPoints]);
+
+  const canUsePromotions = saleType !== "quotation";
+  const quoteBlocked = Boolean(quote && quote.messages.length > 0);
+  const loyaltyDisabled = !canUsePromotions || !customerId;
+
+  /** Re-prices the cart through the backend engine as the form changes. */
+  useEffect(() => {
+    const seq = ++previewSeq.current;
+    if (!canCreate || items.length === 0) {
+      setQuote(null);
+      setQuoteError("");
+      setQuoteLoading(false);
+      return;
+    }
+    if (manualDiscountCents === null) {
+      setQuote(null);
+      setQuoteError("Enter a valid manual discount amount.");
+      setQuoteLoading(false);
+      return;
+    }
+    if (loyaltyPointsValue === null) {
+      setQuote(null);
+      setQuoteError("Loyalty points must be a whole number of 0 or more.");
+      setQuoteLoading(false);
+      return;
+    }
+
+    setQuote(null);
+    setQuoteError("");
+    setQuoteLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const payload = buildSaleRequest({
+          saleType,
+          locationId: selectedId || undefined,
+          note,
+          items,
+          customerId: customerId || undefined,
+          walkIn: customerId
+            ? null
+            : { name: walkInName, phone: walkInPhone, email: walkInEmail },
+          manualDiscountCents: manualDiscountCents ?? 0,
+          promoCode,
+          loyaltyPoints: loyaltyPointsValue ?? 0,
+        });
+        const res = await api.post("/sales/preview", payload);
+        if (seq === previewSeq.current) {
+          setQuote(res.data.data as PriceQuote);
+          setQuoteError("");
+        }
+      } catch (err: any) {
+        if (seq === previewSeq.current) {
+          setQuote(null);
+          setQuoteError(err.response?.data?.error || "Could not calculate totals");
+        }
+      } finally {
+        if (seq === previewSeq.current) setQuoteLoading(false);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [
+    canCreate,
+    items,
+    saleType,
+    selectedId,
+    note,
+    customerId,
+    walkInName,
+    walkInPhone,
+    walkInEmail,
+    manualDiscountCents,
+    promoCode,
+    loyaltyPointsValue,
+  ]);
+
   /** Submits the sale, credit sale, or quotation. */
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -202,26 +311,35 @@ function SalesContent() {
       setFormError("A credit sale needs a customer");
       return;
     }
+    if (manualDiscountCents === null) {
+      setFormError("Enter a valid manual discount amount");
+      return;
+    }
+    if (loyaltyPointsValue === null) {
+      setFormError("Loyalty points must be a whole number of 0 or more");
+      return;
+    }
 
     setSubmitting(true);
     try {
-      const payload: any = {
-        sale_type: saleType,
-        location_id: selectedId || undefined,
+      const payload = buildSaleRequest({
+        saleType,
+        locationId: selectedId || undefined,
         note,
-        items: items.map((i) => ({ product_id: i.productId, quantity: i.quantity })),
-      };
-      if (customerId) {
-        payload.customer_id = customerId;
-      } else if (walkInName.trim() || walkInPhone.trim()) {
-        payload.walk_in = { name: walkInName.trim(), phone: walkInPhone.trim(), email: walkInEmail.trim() };
-      }
-      if (saleType === "credit" && dueDate) {
-        payload.due_date = new Date(`${dueDate}T23:59:59.999`).toISOString();
-      }
-      if (saleType === "credit" && overrideCredit) {
-        payload.override_credit = true;
-      }
+        items,
+        customerId: customerId || undefined,
+        walkIn: customerId
+          ? null
+          : { name: walkInName, phone: walkInPhone, email: walkInEmail },
+        dueDate:
+          saleType === "credit" && dueDate
+            ? new Date(`${dueDate}T23:59:59.999`).toISOString()
+            : undefined,
+        overrideCredit: saleType === "credit" && overrideCredit,
+        manualDiscountCents,
+        promoCode,
+        loyaltyPoints: loyaltyPointsValue,
+      });
 
       const res = await api.post("/sales", payload);
       const saved = res.data.data as RecordedSale;
@@ -241,6 +359,11 @@ function SalesContent() {
       setWalkInPhone("");
       setWalkInEmail("");
       setNote("");
+      setManualDiscount("");
+      setPromoCode("");
+      setLoyaltyPoints("");
+      setQuote(null);
+      setQuoteError("");
     } catch (err: any) {
       setFormError(err.response?.data?.error || "Failed to record sale");
     } finally {
@@ -486,18 +609,122 @@ function SalesContent() {
             )}
           </div>
 
+          <div className="space-y-3 border-t border-border-subtle pt-4">
+            <p className="eyebrow">Discounts &amp; loyalty</p>
+            <label className="block text-xs font-semibold text-muted">
+              Manual discount (KSh)
+              <input
+                className="field mt-1"
+                type="number"
+                min="0"
+                step="0.01"
+                placeholder="0.00"
+                aria-label="Manual discount"
+                value={manualDiscount}
+                onChange={(e) => setManualDiscount(e.target.value)}
+              />
+              {manualDiscountCents === null && (
+                <span className="mt-1 block text-xs text-danger">Enter a valid discount amount.</span>
+              )}
+            </label>
+            <label className="block text-xs font-semibold text-muted">
+              Promo code
+              <input
+                className="field mt-1 uppercase"
+                placeholder={canUsePromotions ? "Optional" : "Not available on quotations"}
+                aria-label="Promo code"
+                value={promoCode}
+                onChange={(e) => setPromoCode(e.target.value.toUpperCase())}
+                disabled={!canUsePromotions}
+              />
+              {!canUsePromotions && (
+                <span className="mt-1 block text-xs text-subtle">
+                  Promo codes apply to completed cash and credit sales only.
+                </span>
+              )}
+            </label>
+            <label className="block text-xs font-semibold text-muted">
+              Loyalty points to redeem
+              <input
+                className="field mt-1"
+                type="number"
+                min="0"
+                step="1"
+                placeholder={customerId ? "0" : "Select a customer"}
+                aria-label="Loyalty points"
+                value={loyaltyPoints}
+                onChange={(e) => setLoyaltyPoints(e.target.value)}
+                disabled={loyaltyDisabled}
+              />
+              {!canUsePromotions ? (
+                <span className="mt-1 block text-xs text-subtle">
+                  Loyalty points can only be redeemed on completed sales.
+                </span>
+              ) : !customerId ? (
+                <span className="mt-1 block text-xs text-subtle">
+                  Select a customer to view and redeem points.
+                </span>
+              ) : quote ? (
+                <span className="mt-1 block text-xs text-subtle">
+                  {quote.loyalty_enabled
+                    ? `Available: ${quote.loyalty_available_points} pts · minimum ${quote.loyalty_min_redeem_points} pts · 1 pt = ${formatMoney(quote.loyalty_point_value_cents)}`
+                    : "Loyalty programme is not enabled."}
+                </span>
+              ) : null}
+              {loyaltyPointsValue === null && (
+                <span className="mt-1 block text-xs text-danger">
+                  Enter a whole number of points.
+                </span>
+              )}
+            </label>
+          </div>
+
           <div className="border-t border-border-subtle pt-4">
             <div className="flex items-center justify-between text-sm">
               <span className="text-muted">Location · {selected?.name || "Default"}</span>
             </div>
-            <div className="mt-2 flex items-center justify-between text-sm">
-              <span className="text-muted">Estimated total</span>
-              <span className="text-xl font-bold">{formatMoney(estimatedTotal)}</span>
+            <div className="mt-3 flex items-center justify-between text-sm">
+              <span className="text-muted">Subtotal</span>
+              <span>{formatMoney(quote ? quote.subtotal : estimatedTotal)}</span>
             </div>
-            <p className="mt-1 text-xs text-subtle">Final total is confirmed when you save.</p>
+            {quote && quoteDiscountLines(quote).map((row) => (
+              <div key={row.label} className="mt-1 flex items-center justify-between text-sm">
+                <span className="text-muted">{row.label}</span>
+                <span>-{formatMoney(row.amount)}</span>
+              </div>
+            ))}
+            {quote && (quote.tax_amount || 0) > 0 && (
+              <div className="mt-1 flex items-center justify-between text-xs text-muted">
+                <span>VAT included</span>
+                <span>{formatMoney(quote.tax_amount)}</span>
+              </div>
+            )}
+            <div className="mt-2 flex items-center justify-between text-sm">
+              <span className="text-muted">{quote ? "Total" : "Estimated total"}</span>
+              <span className="text-xl font-bold">{formatMoney(quote ? quote.total : estimatedTotal)}</span>
+            </div>
+            {quote && quote.loyalty_points_earned > 0 && (
+              <p className="mt-1 text-xs text-subtle">
+                Earns {quote.loyalty_points_earned} loyalty point{quote.loyalty_points_earned === 1 ? "" : "s"}.
+              </p>
+            )}
+            {quote && quote.messages.length > 0 && (
+              <ul className="mt-2 space-y-1 rounded-lg bg-danger-soft p-2 text-xs text-danger">
+                {quote.messages.map((message) => (
+                  <li key={message}>{message}</li>
+                ))}
+              </ul>
+            )}
+            {quoteError && (
+              <p className="mt-2 rounded-lg bg-danger-soft p-2 text-xs text-danger">{quoteError}</p>
+            )}
+            {quoteLoading && <p className="mt-2 text-xs text-muted">Calculating totals…</p>}
+            {!quote && !quoteLoading && (
+              <p className="mt-1 text-xs text-subtle">Final total is confirmed when you save.</p>
+            )}
           </div>
 
-          <button type="submit" disabled={submitting} className="btn-primary w-full py-3">
+          <button type="submit" disabled={submitting || quoteLoading || quoteBlocked} className="btn-primary w-full py-3">
             {submitting ? "Recording..." : saleType === "quotation" ? "Create quotation" : "Complete sale"}
           </button>
         </aside>
@@ -523,6 +750,14 @@ function ReceiptView({
   const type = (receipt.sale_type || "cash") as SaleType;
   const shortId = receipt.id.slice(0, 8).toUpperCase();
   const created = new Date(receipt.created_at);
+  const ruleDiscount = receipt.rule_discount || 0;
+  const promoDiscount = receipt.promo_discount || 0;
+  const loyaltyDiscount = receipt.loyalty_discount || 0;
+  const manualDiscount = receipt.manual_discount || 0;
+  const otherDiscount = Math.max(
+    0,
+    (receipt.discount || 0) - ruleDiscount - promoDiscount - loyaltyDiscount - manualDiscount,
+  );
 
   const qrValue = [
     `Business OS ${SALE_TYPE_LABEL[type]}`,
@@ -611,7 +846,14 @@ function ReceiptView({
               const product = products[li.product_id];
               return (
                 <tr key={idx} className="border-t border-border-subtle">
-                  <td className="py-2">{product?.name || "Item"}</td>
+                  <td className="py-2">
+                    {product?.name || li.product_name || "Item"}
+                    {(li.discount_amount || 0) > 0 && (
+                      <span className="block text-[10px] text-muted">
+                        {li.discount_rule_name || "Volume discount"} −{formatMoney(li.discount_amount || 0)}
+                      </span>
+                    )}
+                  </td>
                   <td className="py-2 text-right">{li.quantity}</td>
                   <td className="py-2 text-right">{formatMoney(li.unit_price)}</td>
                   <td className="py-2 text-right">{formatMoney(li.subtotal)}</td>
@@ -640,15 +882,49 @@ function ReceiptView({
                   <span>{formatMoney(receipt.tax_amount)}</span>
                 </p>
               )}
-              {(receipt.discount || 0) > 0 && (
+              {ruleDiscount > 0 && (
+                <p className="flex justify-between gap-6">
+                  <span>Volume discounts</span>
+                  <span>-{formatMoney(ruleDiscount)}</span>
+                </p>
+              )}
+              {promoDiscount > 0 && (
+                <p className="flex justify-between gap-6">
+                  <span>{receipt.promo_code ? `Promo ${receipt.promo_code}` : "Promo code"}</span>
+                  <span>-{formatMoney(promoDiscount)}</span>
+                </p>
+              )}
+              {loyaltyDiscount > 0 && (
+                <p className="flex justify-between gap-6">
+                  <span>
+                    Loyalty points
+                    {(receipt.loyalty_points_redeemed || 0) > 0
+                      ? ` (${receipt.loyalty_points_redeemed} pts)`
+                      : ""}
+                  </span>
+                  <span>-{formatMoney(loyaltyDiscount)}</span>
+                </p>
+              )}
+              {manualDiscount > 0 && (
+                <p className="flex justify-between gap-6">
+                  <span>Manual discount</span>
+                  <span>-{formatMoney(manualDiscount)}</span>
+                </p>
+              )}
+              {otherDiscount > 0 && (
                 <p className="flex justify-between gap-6">
                   <span>Discount</span>
-                  <span>-{formatMoney(receipt.discount)}</span>
+                  <span>-{formatMoney(otherDiscount)}</span>
                 </p>
               )}
             </div>
             <p className="text-xs uppercase text-muted">Total</p>
             <p className="text-2xl font-bold">{formatMoney(receipt.total_amount)}</p>
+            {(receipt.loyalty_points_earned || 0) > 0 && (
+              <p className="mt-1 text-xs text-subtle">
+                Earned {receipt.loyalty_points_earned} loyalty point{receipt.loyalty_points_earned === 1 ? "" : "s"}
+              </p>
+            )}
             {type === "quotation" && (
               <p className="mt-1 text-xs text-subtle">
                 {receipt.valid_until

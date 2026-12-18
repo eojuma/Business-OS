@@ -94,7 +94,7 @@ func TestRepositoryCreateSaleCreatesInvoice(t *testing.T) {
 
 	sale := &Sale{BusinessID: businessID, CustomerID: &customer.ID, SaleType: SaleTypeCredit, TotalAmount: 500}
 	items := []SaleLineItem{{ProductID: product.ID, Quantity: 1, UnitPrice: 500, Subtotal: 500}}
-	if err := NewRepository(db).CreateSale(sale, items, noopInventory{}, noopCustomerCharger{}); err != nil {
+	if err := NewRepository(db).CreateSale(sale, items, noopInventory{}, noopCustomerCharger{}, nil); err != nil {
 		t.Fatalf("create sale: %v", err)
 	}
 	if sale.Invoice == nil {
@@ -117,7 +117,7 @@ func TestRepositoryCreateSaleCreatesInvoice(t *testing.T) {
 
 	quotation := &Sale{BusinessID: businessID, SaleType: SaleTypeQuotation, TotalAmount: 100}
 	quoteItems := []SaleLineItem{{ProductID: product.ID, Quantity: 1, UnitPrice: 100, Subtotal: 100}}
-	if err := NewRepository(db).CreateSale(quotation, quoteItems, noopInventory{}, noopCustomerCharger{}); err != nil {
+	if err := NewRepository(db).CreateSale(quotation, quoteItems, noopInventory{}, noopCustomerCharger{}, nil); err != nil {
 		t.Fatalf("create quotation: %v", err)
 	}
 	if quotation.Invoice != nil {

@@ -1,14 +1,17 @@
 package sales
 
 import (
+	"context"
 	"errors"
 	"log"
 	"strings"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/pricing"
 	"github.com/businessos/backend/internal/modules/products"
 	"github.com/businessos/backend/internal/shared/tax"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 var (
@@ -36,6 +39,14 @@ var (
 	ErrInvalidRefundMethod      = errors.New("refund_method must be cash or credit_note")
 )
 
+// PricingError carries one or more discount, promo or loyalty validation
+// messages returned by the pricing engine.
+type PricingError struct {
+	Messages []string
+}
+
+func (e *PricingError) Error() string { return strings.Join(e.Messages, " ") }
+
 type ProductLookup interface {
 	GetPricing(businessID, productID uuid.UUID) (products.Pricing, error)
 }
@@ -61,6 +72,8 @@ type CreateSaleInput struct {
 	WalkIn         *WalkInCustomerInput
 	SaleType       SaleType
 	Discount       int64
+	PromoCode      string
+	LoyaltyPoints  int64
 	Note           string
 	InvoiceDueDate *time.Time
 	ValidUntil     *time.Time // quotations only
@@ -100,6 +113,7 @@ type ListFilter struct {
 
 type Service interface {
 	CreateSale(input CreateSaleInput) (*Sale, error)
+	Preview(input CreateSaleInput) (*pricing.Quote, error)
 	Get(id, businessID uuid.UUID) (*Sale, error)
 	List(businessID uuid.UUID, filter ListFilter) ([]Sale, error)
 	ConvertQuotation(id, businessID uuid.UUID, input ConvertInput) (*Sale, error)
@@ -128,10 +142,123 @@ type service struct {
 	customers CustomerCharger
 	notifier  LowStockNotifier
 	resolver  CustomerResolver
+	pricing   pricing.Quoter
 }
 
-func NewService(repo Repository, inventory InventoryMover, products ProductLookup, customers CustomerCharger, notifier LowStockNotifier, resolver CustomerResolver) Service {
-	return &service{repo: repo, inventory: inventory, products: products, customers: customers, notifier: notifier, resolver: resolver}
+func NewService(repo Repository, inventory InventoryMover, products ProductLookup, customers CustomerCharger, notifier LowStockNotifier, resolver CustomerResolver, quoter pricing.Quoter) Service {
+	return &service{repo: repo, inventory: inventory, products: products, customers: customers, notifier: notifier, resolver: resolver, pricing: quoter}
+}
+
+// buildSaleLines prices each product line and snapshots its tax details. Tax is
+// still computed on the pre-discount line amount, matching historical sales.
+func (s *service) buildSaleLines(businessID uuid.UUID, items []SaleItemInput) ([]SaleLineItem, []pricing.LineInput, int64, error) {
+	lineItems := make([]SaleLineItem, 0, len(items))
+	pricingLines := make([]pricing.LineInput, 0, len(items))
+	var total, taxTotal int64
+
+	for _, item := range items {
+		if item.Quantity <= 0 {
+			return nil, nil, 0, ErrInvalidSaleItem
+		}
+		productPricing, err := s.products.GetPricing(businessID, item.ProductID)
+		if err != nil {
+			return nil, nil, 0, ErrProductNotFound
+		}
+		net, taxAmount, gross, err := tax.Line(productPricing.Price, item.Quantity, productPricing.TaxRateBps, productPricing.PriceIncludesTax)
+		if err != nil {
+			return nil, nil, 0, ErrInvalidSaleItem
+		}
+		if gross > (1<<63-1)-total || taxAmount > (1<<63-1)-taxTotal {
+			return nil, nil, 0, ErrInvalidSaleItem
+		}
+		total += gross
+		taxTotal += taxAmount
+
+		lineItems = append(lineItems, SaleLineItem{
+			ProductID:    item.ProductID,
+			ProductName:  productPricing.Name,
+			Quantity:     item.Quantity,
+			UnitPrice:    productPricing.Price,
+			UnitCost:     productPricing.CostPrice,
+			Subtotal:     gross,
+			TaxRateID:    productPricing.TaxRateID,
+			TaxName:      productPricing.TaxName,
+			TaxRateBps:   productPricing.TaxRateBps,
+			TaxInclusive: productPricing.PriceIncludesTax,
+			NetAmount:    net,
+			TaxAmount:    taxAmount,
+		})
+		pricingLines = append(pricingLines, pricing.LineInput{
+			ProductID: item.ProductID,
+			Category:  productPricing.Category,
+			Quantity:  item.Quantity,
+			UnitPrice: productPricing.Price,
+			Gross:     gross,
+		})
+	}
+	return lineItems, pricingLines, taxTotal, nil
+}
+
+func (s *service) priceQuote(input CreateSaleInput, saleType SaleType, customerID *uuid.UUID, lines []pricing.LineInput, taxTotal int64) (pricing.Quote, error) {
+	quoteInput := pricing.QuoteInput{
+		BusinessID:     input.BusinessID,
+		CustomerID:     customerID,
+		Lines:          lines,
+		SaleType:       string(saleType),
+		ManualDiscount: input.Discount,
+		PromoCode:      pricing.NormalizeCode(input.PromoCode),
+		LoyaltyPoints:  input.LoyaltyPoints,
+		Now:            time.Now().UTC(),
+	}
+	var quote pricing.Quote
+	var err error
+	if s.pricing != nil {
+		quote, err = s.pricing.Quote(context.Background(), quoteInput)
+	} else {
+		quote = pricing.Evaluate(quoteInput, pricing.Context{Loyalty: pricing.DefaultLoyaltySettings(input.BusinessID)})
+	}
+	if err != nil {
+		return pricing.Quote{}, err
+	}
+	quote.TaxAmount = taxTotal
+	return quote, nil
+}
+
+func pricingFailure(quote pricing.Quote) error {
+	if quote.Valid() {
+		return nil
+	}
+	for _, message := range quote.Messages {
+		if strings.HasPrefix(message, "Manual discount") {
+			return ErrInvalidDiscount
+		}
+	}
+	return &PricingError{Messages: quote.Messages}
+}
+
+func (s *service) Preview(input CreateSaleInput) (*pricing.Quote, error) {
+	if len(input.Items) == 0 {
+		return nil, ErrEmptySale
+	}
+	saleType := input.SaleType
+	if saleType == "" {
+		saleType = SaleTypeCash
+	}
+	if !saleType.Valid() {
+		return nil, ErrInvalidSaleType
+	}
+	if saleType == SaleTypeCredit && input.CustomerID == nil {
+		return nil, ErrCreditNeedsCustomer
+	}
+	_, pricingLines, taxTotal, err := s.buildSaleLines(input.BusinessID, input.Items)
+	if err != nil {
+		return nil, err
+	}
+	quote, err := s.priceQuote(input, saleType, input.CustomerID, pricingLines, taxTotal)
+	if err != nil {
+		return nil, err
+	}
+	return &quote, nil
 }
 
 func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
@@ -171,14 +298,43 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 		return nil, ErrCreditNeedsCustomer
 	}
 
+	lineItems, pricingLines, taxTotal, err := s.buildSaleLines(input.BusinessID, input.Items)
+	if err != nil {
+		return nil, err
+	}
+	quote, err := s.priceQuote(input, saleType, customerID, pricingLines, taxTotal)
+	if err != nil {
+		return nil, err
+	}
+	if err := pricingFailure(quote); err != nil {
+		return nil, err
+	}
+
+	for i := range lineItems {
+		if i < len(quote.Lines) {
+			lineItems[i].DiscountAmount = quote.Lines[i].Discount
+			lineItems[i].DiscountRuleID = quote.Lines[i].RuleID
+			lineItems[i].DiscountRuleName = quote.Lines[i].RuleName
+		}
+	}
+
 	sale := &Sale{
-		BusinessID:          input.BusinessID,
-		CustomerID:          customerID,
-		SaleType:            saleType,
-		Discount:            input.Discount,
-		Note:                input.Note,
-		InvoiceDueDate:      input.InvoiceDueDate,
-		AllowCreditOverride: input.OverrideCredit,
+		BusinessID:            input.BusinessID,
+		CustomerID:            customerID,
+		SaleType:              saleType,
+		Discount:              quote.Discount,
+		PromoCode:             quote.PromoCode,
+		RuleDiscount:          quote.RuleDiscount,
+		PromoDiscount:         quote.PromoDiscount,
+		LoyaltyDiscount:       quote.LoyaltyDiscount,
+		ManualDiscount:        quote.ManualDiscount,
+		LoyaltyPointsRedeemed: quote.LoyaltyPointsRedeemed,
+		LoyaltyPointsEarned:   quote.LoyaltyPointsEarned,
+		TotalAmount:           quote.Total,
+		TaxAmount:             taxTotal,
+		Note:                  input.Note,
+		InvoiceDueDate:        input.InvoiceDueDate,
+		AllowCreditOverride:   input.OverrideCredit,
 	}
 	if saleType == SaleTypeQuotation {
 		status := QuotationDraft
@@ -190,50 +346,24 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 		sale.ValidUntil = &validUntil
 	}
 
-	lineItems := make([]SaleLineItem, 0, len(input.Items))
-	var total, taxTotal int64
-
-	for _, item := range input.Items {
-		if item.Quantity <= 0 {
-			return nil, ErrInvalidSaleItem
+	var hook CommitHook
+	if s.pricing != nil && saleType != SaleTypeQuotation {
+		quoteCopy := quote
+		hook = func(tx *gorm.DB, created *Sale) error {
+			return s.pricing.CommitTx(tx, &pricing.CommitInput{
+				BusinessID:            created.BusinessID,
+				CustomerID:            created.CustomerID,
+				SaleID:                created.ID,
+				PromoID:               quoteCopy.PromoID,
+				PromoCode:             quoteCopy.PromoCode,
+				LoyaltyPointsRedeemed: quoteCopy.LoyaltyPointsRedeemed,
+				LoyaltyPointsEarned:   quoteCopy.LoyaltyPointsEarned,
+				TotalAmount:           created.TotalAmount,
+			})
 		}
-		pricing, err := s.products.GetPricing(input.BusinessID, item.ProductID)
-		if err != nil {
-			return nil, ErrProductNotFound
-		}
-		net, taxAmount, gross, err := tax.Line(pricing.Price, item.Quantity, pricing.TaxRateBps, pricing.PriceIncludesTax)
-		if err != nil {
-			return nil, ErrInvalidSaleItem
-		}
-		if gross > (1<<63-1)-total || taxAmount > (1<<63-1)-taxTotal {
-			return nil, ErrInvalidSaleItem
-		}
-		total += gross
-		taxTotal += taxAmount
-
-		lineItems = append(lineItems, SaleLineItem{
-			ProductID:    item.ProductID,
-			ProductName:  pricing.Name,
-			Quantity:     item.Quantity,
-			UnitPrice:    pricing.Price,
-			UnitCost:     pricing.CostPrice,
-			Subtotal:     gross,
-			TaxRateID:    pricing.TaxRateID,
-			TaxName:      pricing.TaxName,
-			TaxRateBps:   pricing.TaxRateBps,
-			TaxInclusive: pricing.PriceIncludesTax,
-			NetAmount:    net,
-			TaxAmount:    taxAmount,
-		})
 	}
 
-	if input.Discount < 0 || input.Discount > total {
-		return nil, ErrInvalidDiscount
-	}
-	sale.TotalAmount = total - input.Discount
-	sale.TaxAmount = taxTotal
-
-	if err := s.repo.CreateSale(sale, lineItems, s.inventory, s.customers); err != nil {
+	if err := s.repo.CreateSale(sale, lineItems, s.inventory, s.customers, hook); err != nil {
 		if errors.Is(err, ErrInsufficientStock) {
 			return nil, ErrInsufficientStock
 		}
@@ -291,7 +421,25 @@ func (s *service) ConvertQuotation(id, businessID uuid.UUID, input ConvertInput)
 		return nil, ErrInvalidSaleType
 	}
 
-	sale, err := s.repo.ConvertQuotation(id, businessID, target, input.InvoiceDueDate, input.OverrideCredit, s.inventory, s.customers)
+	var hook CommitHook
+	if s.pricing != nil {
+		hook = func(tx *gorm.DB, converted *Sale) error {
+			commit := pricing.CommitInput{
+				BusinessID:  converted.BusinessID,
+				CustomerID:  converted.CustomerID,
+				SaleID:      converted.ID,
+				TotalAmount: converted.TotalAmount,
+				ComputeEarn: true,
+			}
+			if err := s.pricing.CommitTx(tx, &commit); err != nil {
+				return err
+			}
+			converted.LoyaltyPointsEarned = commit.LoyaltyPointsEarned
+			return nil
+		}
+	}
+
+	sale, err := s.repo.ConvertQuotation(id, businessID, target, input.InvoiceDueDate, input.OverrideCredit, s.inventory, s.customers, hook)
 	if err != nil {
 		return nil, err
 	}

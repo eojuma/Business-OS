@@ -35,16 +35,23 @@ func (s QuotationStatus) Valid() bool {
 }
 
 type Sale struct {
-	ID          uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	BusinessID  uuid.UUID  `gorm:"type:uuid;index;not null" json:"business_id"`
-	CustomerID  *uuid.UUID `gorm:"type:uuid;index" json:"customer_id,omitempty"` // nil = walk-in/cash sale
-	LocationID  uuid.UUID  `gorm:"type:uuid;index;not null" json:"location_id"`
-	SaleType    SaleType   `gorm:"not null;default:cash" json:"sale_type"`
-	TotalAmount int64      `gorm:"not null" json:"total_amount"`         // cents, gross total after discount
-	TaxAmount   int64      `gorm:"not null;default:0" json:"tax_amount"` // cents, output tax in the gross total
-	Discount    int64      `gorm:"not null;default:0" json:"discount"`   // cents
-	Note        string     `json:"note,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID                    uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	BusinessID            uuid.UUID  `gorm:"type:uuid;index;not null" json:"business_id"`
+	CustomerID            *uuid.UUID `gorm:"type:uuid;index" json:"customer_id,omitempty"` // nil = walk-in/cash sale
+	LocationID            uuid.UUID  `gorm:"type:uuid;index;not null" json:"location_id"`
+	SaleType              SaleType   `gorm:"not null;default:cash" json:"sale_type"`
+	TotalAmount           int64      `gorm:"not null" json:"total_amount"`                    // cents, gross total after discount
+	TaxAmount             int64      `gorm:"not null;default:0" json:"tax_amount"`            // cents, output tax in the gross total
+	Discount              int64      `gorm:"not null;default:0" json:"discount"`              // cents, sum of discount components
+	PromoCode             string     `gorm:"not null;default:''" json:"promo_code,omitempty"` // applied promo code
+	RuleDiscount          int64      `gorm:"not null;default:0" json:"rule_discount"`         // cents, volume rules
+	PromoDiscount         int64      `gorm:"not null;default:0" json:"promo_discount"`        // cents, promo code
+	LoyaltyDiscount       int64      `gorm:"not null;default:0" json:"loyalty_discount"`      // cents, points redeemed
+	ManualDiscount        int64      `gorm:"not null;default:0" json:"manual_discount"`       // cents, cashier discount
+	LoyaltyPointsRedeemed int64      `gorm:"not null;default:0" json:"loyalty_points_redeemed"`
+	LoyaltyPointsEarned   int64      `gorm:"not null;default:0" json:"loyalty_points_earned"`
+	Note                  string     `json:"note,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
 
 	// Quotation lifecycle. Status/ValidUntil apply only to quotations; the
 	// converted/source links connect a quotation to the sale it produced.
@@ -101,22 +108,25 @@ func (s *Sale) applyEffectiveStatus(now time.Time) {
 }
 
 type SaleLineItem struct {
-	ID           uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	SaleID       uuid.UUID  `gorm:"type:uuid;index;not null" json:"sale_id"`
-	ProductID    uuid.UUID  `gorm:"type:uuid;index;not null" json:"product_id"`
-	ProductName  string     `gorm:"-" json:"product_name,omitempty"`
-	Quantity     int64      `gorm:"not null" json:"quantity"`
-	ReturnedQty  int64      `gorm:"not null;default:0" json:"returned_qty"`
-	UnitPrice    int64      `gorm:"not null" json:"unit_price"`
-	UnitCost     int64      `gorm:"not null;default:0" json:"unit_cost"`
-	Subtotal     int64      `gorm:"not null" json:"subtotal"` // gross line total
-	TaxRateID    *uuid.UUID `gorm:"type:uuid" json:"tax_rate_id,omitempty"`
-	TaxName      string     `gorm:"not null;default:''" json:"tax_name,omitempty"`
-	TaxRateBps   int64      `gorm:"not null;default:0" json:"tax_rate_bps"`
-	TaxInclusive bool       `gorm:"not null;default:false" json:"tax_inclusive"`
-	NetAmount    int64      `gorm:"not null;default:0" json:"net_amount"`
-	TaxAmount    int64      `gorm:"not null;default:0" json:"tax_amount"`
-	CreatedAt    time.Time  `json:"created_at"`
+	ID               uuid.UUID  `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	SaleID           uuid.UUID  `gorm:"type:uuid;index;not null" json:"sale_id"`
+	ProductID        uuid.UUID  `gorm:"type:uuid;index;not null" json:"product_id"`
+	ProductName      string     `gorm:"-" json:"product_name,omitempty"`
+	Quantity         int64      `gorm:"not null" json:"quantity"`
+	ReturnedQty      int64      `gorm:"not null;default:0" json:"returned_qty"`
+	UnitPrice        int64      `gorm:"not null" json:"unit_price"`
+	UnitCost         int64      `gorm:"not null;default:0" json:"unit_cost"`
+	Subtotal         int64      `gorm:"not null" json:"subtotal"` // gross line total
+	DiscountAmount   int64      `gorm:"not null;default:0" json:"discount_amount"`
+	DiscountRuleID   *uuid.UUID `gorm:"type:uuid" json:"discount_rule_id,omitempty"`
+	DiscountRuleName string     `gorm:"not null;default:''" json:"discount_rule_name,omitempty"`
+	TaxRateID        *uuid.UUID `gorm:"type:uuid" json:"tax_rate_id,omitempty"`
+	TaxName          string     `gorm:"not null;default:''" json:"tax_name,omitempty"`
+	TaxRateBps       int64      `gorm:"not null;default:0" json:"tax_rate_bps"`
+	TaxInclusive     bool       `gorm:"not null;default:false" json:"tax_inclusive"`
+	NetAmount        int64      `gorm:"not null;default:0" json:"net_amount"`
+	TaxAmount        int64      `gorm:"not null;default:0" json:"tax_amount"`
+	CreatedAt        time.Time  `json:"created_at"`
 }
 
 func (SaleLineItem) TableName() string {

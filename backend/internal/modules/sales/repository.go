@@ -17,11 +17,16 @@ type InventoryMover interface {
 	RecordMovementTx(tx *gorm.DB, businessID, locationID, productID uuid.UUID, movementType string, quantity int64, note string) error
 }
 
+// CommitHook runs inside the sale transaction after the sale, lines, stock,
+// invoice and customer balance changes have been applied. Pricing uses it to
+// record promo usage and loyalty points atomically with the sale.
+type CommitHook func(tx *gorm.DB, sale *Sale) error
+
 type Repository interface {
-	CreateSale(sale *Sale, lineItems []SaleLineItem, inventory InventoryMover, customers CustomerCharger) error
+	CreateSale(sale *Sale, lineItems []SaleLineItem, inventory InventoryMover, customers CustomerCharger, hook CommitHook) error
 	FindByID(id, businessID uuid.UUID) (*Sale, error)
 	List(businessID uuid.UUID, filter ListFilter) ([]Sale, error)
-	ConvertQuotation(quotationID, businessID uuid.UUID, target SaleType, dueDate *time.Time, overrideCredit bool, inventory InventoryMover, customers CustomerCharger) (*Sale, error)
+	ConvertQuotation(quotationID, businessID uuid.UUID, target SaleType, dueDate *time.Time, overrideCredit bool, inventory InventoryMover, customers CustomerCharger, hook CommitHook) (*Sale, error)
 	UpdateQuotationStatus(id, businessID uuid.UUID, status QuotationStatus) (*Sale, error)
 	CreateReturn(ret *Return, items []ReturnLineInput, inventory InventoryMover, customers CustomerCharger) error
 	ListReturns(businessID uuid.UUID, saleID *uuid.UUID) ([]Return, error)
@@ -41,20 +46,25 @@ func NewRepository(db *gorm.DB) Repository {
 	return &repository{db: db}
 }
 
-func (r *repository) CreateSale(sale *Sale, lineItems []SaleLineItem, inventory InventoryMover, customers CustomerCharger) error {
+func (r *repository) CreateSale(sale *Sale, lineItems []SaleLineItem, inventory InventoryMover, customers CustomerCharger, hook CommitHook) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		return r.insertSaleTx(tx, sale, lineItems, inventory, customers)
+		return r.insertSaleTx(tx, sale, lineItems, inventory, customers, hook)
 	})
 }
 
 // insertSaleTx persists a sale and its side effects (stock, credit, invoice) in
 // the caller's transaction. Quotations move no stock and create no invoice.
-func (r *repository) insertSaleTx(tx *gorm.DB, sale *Sale, lineItems []SaleLineItem, inventory InventoryMover, customers CustomerCharger) error {
+func (r *repository) insertSaleTx(tx *gorm.DB, sale *Sale, lineItems []SaleLineItem, inventory InventoryMover, customers CustomerCharger, hook CommitHook) error {
 	locationID, err := locations.ResolveTx(tx, sale.BusinessID, &sale.LocationID)
 	if err != nil {
 		return err
 	}
 	sale.LocationID = locationID
+	// Callers that predate the discount breakdown (direct repository seeding
+	// in tests and scripts) treat their flat discount as a manual discount.
+	if sale.ManualDiscount == 0 && sale.RuleDiscount == 0 && sale.PromoDiscount == 0 && sale.LoyaltyDiscount == 0 && sale.Discount > 0 {
+		sale.ManualDiscount = sale.Discount
+	}
 	if err := tx.Create(sale).Error; err != nil {
 		return err
 	}
@@ -121,13 +131,19 @@ func (r *repository) insertSaleTx(tx *gorm.DB, sale *Sale, lineItems []SaleLineI
 		sale.Invoice = invoice
 	}
 
+	if hook != nil {
+		if err := hook(tx, sale); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
 // ConvertQuotation atomically turns a quotation into a cash or credit sale,
 // copying its line items, prices and discount verbatim, and records the link
 // in both directions. The quotation is marked accepted on success.
-func (r *repository) ConvertQuotation(quotationID, businessID uuid.UUID, target SaleType, dueDate *time.Time, overrideCredit bool, inventory InventoryMover, customers CustomerCharger) (*Sale, error) {
+func (r *repository) ConvertQuotation(quotationID, businessID uuid.UUID, target SaleType, dueDate *time.Time, overrideCredit bool, inventory InventoryMover, customers CustomerCharger, hook CommitHook) (*Sale, error) {
 	var child *Sale
 	now := time.Now()
 
@@ -165,36 +181,45 @@ func (r *repository) ConvertQuotation(quotationID, businessID uuid.UUID, target 
 		childLines := make([]SaleLineItem, len(lines))
 		for i, line := range lines {
 			childLines[i] = SaleLineItem{
-				ProductID:    line.ProductID,
-				Quantity:     line.Quantity,
-				UnitPrice:    line.UnitPrice,
-				UnitCost:     line.UnitCost,
-				Subtotal:     line.Subtotal,
-				TaxRateID:    line.TaxRateID,
-				TaxName:      line.TaxName,
-				TaxRateBps:   line.TaxRateBps,
-				TaxInclusive: line.TaxInclusive,
-				NetAmount:    line.NetAmount,
-				TaxAmount:    line.TaxAmount,
+				ProductID:        line.ProductID,
+				Quantity:         line.Quantity,
+				UnitPrice:        line.UnitPrice,
+				UnitCost:         line.UnitCost,
+				Subtotal:         line.Subtotal,
+				DiscountAmount:   line.DiscountAmount,
+				DiscountRuleID:   line.DiscountRuleID,
+				DiscountRuleName: line.DiscountRuleName,
+				TaxRateID:        line.TaxRateID,
+				TaxName:          line.TaxName,
+				TaxRateBps:       line.TaxRateBps,
+				TaxInclusive:     line.TaxInclusive,
+				NetAmount:        line.NetAmount,
+				TaxAmount:        line.TaxAmount,
 			}
 		}
 
 		child = &Sale{
-			BusinessID:          quotation.BusinessID,
-			CustomerID:          quotation.CustomerID,
-			LocationID:          quotation.LocationID,
-			SaleType:            target,
-			Discount:            quotation.Discount,
-			Note:                quotation.Note,
-			TotalAmount:         quotation.TotalAmount,
-			TaxAmount:           quotation.TaxAmount,
-			CreatedAt:           now,
-			InvoiceDueDate:      dueDate,
-			SourceQuotationID:   &quotation.ID,
-			AllowCreditOverride: overrideCredit,
+			BusinessID:            quotation.BusinessID,
+			CustomerID:            quotation.CustomerID,
+			LocationID:            quotation.LocationID,
+			SaleType:              target,
+			Discount:              quotation.Discount,
+			PromoCode:             quotation.PromoCode,
+			RuleDiscount:          quotation.RuleDiscount,
+			PromoDiscount:         quotation.PromoDiscount,
+			LoyaltyDiscount:       quotation.LoyaltyDiscount,
+			ManualDiscount:        quotation.ManualDiscount,
+			LoyaltyPointsRedeemed: quotation.LoyaltyPointsRedeemed,
+			Note:                  quotation.Note,
+			TotalAmount:           quotation.TotalAmount,
+			TaxAmount:             quotation.TaxAmount,
+			CreatedAt:             now,
+			InvoiceDueDate:        dueDate,
+			SourceQuotationID:     &quotation.ID,
+			AllowCreditOverride:   overrideCredit,
 		}
 
-		if err := r.insertSaleTx(tx, child, childLines, inventory, customers); err != nil {
+		if err := r.insertSaleTx(tx, child, childLines, inventory, customers, hook); err != nil {
 			if isUniqueViolation(err) {
 				return ErrAlreadyConverted
 			}

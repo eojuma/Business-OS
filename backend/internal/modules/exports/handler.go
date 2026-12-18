@@ -84,7 +84,9 @@ func (h *Handler) ExportSales(c *gin.Context) {
 	header := []string{
 		"id", headerCreatedAt, "sale_type", "status", "valid_until", "invoice_number",
 		"customer_name", "customer_phone", "location_name", "total_amount",
-		"tax_amount", "discount", "note", headerCurrency,
+		"tax_amount", "discount", "promo_code", "rule_discount", "promo_discount",
+		"loyalty_discount", "manual_discount", "loyalty_points_redeemed",
+		"loyalty_points_earned", "note", headerCurrency,
 	}
 	streamCSV(c, "sales", header, func(emit func(SaleRow) error) error {
 		return h.repo.StreamSales(c.Request.Context(), businessID, filter, emit)
@@ -93,6 +95,10 @@ func (h *Handler) ExportSales(c *gin.Context) {
 			row.ID.String(), formatTime(row.CreatedAt), row.SaleType, row.Status,
 			formatTimePtr(row.ValidUntil), row.InvoiceNumber, row.CustomerName, row.CustomerPhone,
 			row.LocationName, money(row.TotalAmount), money(row.TaxAmount), money(row.Discount),
+			row.PromoCode, money(row.RuleDiscount), money(row.PromoDiscount),
+			money(row.LoyaltyDiscount), money(row.ManualDiscount),
+			strconv.FormatInt(row.LoyaltyPointsRedeemed, 10),
+			strconv.FormatInt(row.LoyaltyPointsEarned, 10),
 			row.Note, currency,
 		}
 	})

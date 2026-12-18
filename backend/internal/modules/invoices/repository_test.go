@@ -85,8 +85,8 @@ func seedSale(t *testing.T, db *gorm.DB, businessID, customerID uuid.UUID, saleT
 		t.Fatalf("resolve location: %v", err)
 	}
 	if err := db.Exec(
-		`INSERT INTO sales (id, business_id, location_id, customer_id, sale_type, total_amount, discount) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		saleID, businessID, locationID, customerID, saleType, total, discount,
+		`INSERT INTO sales (id, business_id, location_id, customer_id, sale_type, total_amount, discount, manual_discount) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		saleID, businessID, locationID, customerID, saleType, total, discount, discount,
 	).Error; err != nil {
 		t.Fatalf("create sale: %v", err)
 	}

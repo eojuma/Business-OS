@@ -7,6 +7,7 @@ import (
 	"github.com/businessos/backend/internal/modules/customers"
 	"github.com/businessos/backend/internal/modules/inventory"
 	"github.com/businessos/backend/internal/modules/notifications"
+	"github.com/businessos/backend/internal/modules/pricing"
 	"github.com/businessos/backend/internal/modules/products"
 	"github.com/businessos/backend/internal/modules/purchases"
 	"github.com/businessos/backend/internal/modules/sales"
@@ -134,6 +135,7 @@ func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
 		sales.NewCustomerAdapter(customersSvc),
 		notifications.NewGenerator(db),
 		sales.NewCustomerResolver(customersSvc),
+		pricing.NewService(pricing.NewRepository(db)),
 	)
 
 	svc := NewService(

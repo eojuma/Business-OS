@@ -1,8 +1,10 @@
 package analytics
 
 import (
+	"sort"
 	"time"
 
+	"github.com/businessos/backend/internal/shared/salesmetrics"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -40,48 +42,20 @@ type repository struct{ db *gorm.DB }
 
 func NewRepository(db *gorm.DB) Repository { return &repository{db: db} }
 func (r *repository) Overview(id uuid.UUID, from, to time.Time, locationID *uuid.UUID) (*Overview, error) {
-	var out Overview
-	locationClause := ""
-	args := []any{id, from, to}
-	if locationID != nil {
-		locationClause = " AND location_id = ?"
-		args = append(args, *locationID)
-	}
-	if err := r.db.Table("sales").Select("COALESCE(SUM(total_amount),0) revenue, COUNT(*) sale_count").Where("business_id = ? AND created_at BETWEEN ? AND ?"+locationClause, args...).Scan(&out).Error; err != nil {
+	snapshot, err := salesmetrics.Load(r.db, id, from, to, locationID)
+	if err != nil {
 		return nil, err
 	}
-	var costOfGoods int64
-	costArgs := []any{id, from, to}
-	costLocation := ""
-	if locationID != nil {
-		costLocation = " AND s.location_id = ?"
-		costArgs = append(costArgs, *locationID)
+	out := Overview{
+		Revenue:   snapshot.BusinessRevenue,
+		SaleCount: snapshot.SalesCount,
 	}
-	if err := r.db.Table("sale_line_items li").Select("COALESCE(SUM(li.quantity),0) units_sold, COALESCE(SUM(li.quantity * li.unit_cost),0) cost_of_goods").Joins("JOIN sales s ON s.id = li.sale_id").Where("s.business_id = ? AND s.created_at BETWEEN ? AND ?"+costLocation, costArgs...).Row().Scan(&out.UnitsSold, &costOfGoods); err != nil {
-		return nil, err
+	var cost int64
+	for _, metric := range snapshot.ByProduct {
+		out.UnitsSold += metric.Quantity
+		cost += metric.Cost
 	}
-
-	// Net completed customer returns out of revenue, units and cost.
-	var returnedRefund, returnedUnits, returnedCost int64
-	if err := r.db.Raw(`
-		SELECT COALESCE(SUM(refund_amount),0)
-		FROM sale_returns
-		WHERE business_id = ? AND status = 'completed' AND created_at BETWEEN ? AND ?`+locationClause+`
-	`, args...).Scan(&returnedRefund).Error; err != nil {
-		return nil, err
-	}
-	if err := r.db.Raw(`
-		SELECT COALESCE(SUM(ri.quantity),0), COALESCE(SUM(ri.quantity * ri.unit_cost),0)
-		FROM sale_return_items ri
-		JOIN sale_returns r ON r.id = ri.return_id
-		WHERE r.business_id = ? AND r.status = 'completed' AND r.created_at BETWEEN ? AND ?`+locationClause+`
-	`, args...).Row().Scan(&returnedUnits, &returnedCost); err != nil {
-		return nil, err
-	}
-	out.Revenue -= returnedRefund
-	out.UnitsSold -= returnedUnits
-	out.Profit = out.Revenue - (costOfGoods - returnedCost)
-
+	out.Profit = out.Revenue - cost
 	if out.SaleCount > 0 {
 		out.AverageSale = out.Revenue / out.SaleCount
 	}
@@ -101,43 +75,33 @@ func (r *repository) Overview(id uuid.UUID, from, to time.Time, locationID *uuid
 	return &out, nil
 }
 func (r *repository) TopProducts(id uuid.UUID, from, to time.Time, limit int, locationID *uuid.UUID) ([]ProductPerformance, error) {
-	var out []ProductPerformance
-	salesLocation, returnsLocation := "", ""
-	args := []any{id, from, to, id, from, to, limit}
-	if locationID != nil {
-		salesLocation = " AND s.location_id = ?"
-		returnsLocation = " AND r.location_id = ?"
-		args = []any{id, from, to, *locationID, id, from, to, *locationID, limit}
+	snapshot, err := salesmetrics.Load(r.db, id, from, to, locationID)
+	if err != nil {
+		return nil, err
 	}
-	err := r.db.Raw(`
-		SELECT product_id, product_name,
-		       SUM(quantity_sold) AS quantity_sold,
-		       SUM(revenue) AS revenue,
-		       SUM(profit) AS profit
-		FROM (
-			SELECT li.product_id AS product_id, p.name AS product_name,
-			       li.quantity AS quantity_sold,
-			       li.subtotal AS revenue,
-			       li.subtotal - (li.quantity * li.unit_cost) AS profit
-			FROM sale_line_items li
-			JOIN sales s ON s.id = li.sale_id
-			JOIN products p ON p.id = li.product_id
-			WHERE s.business_id = ? AND s.created_at BETWEEN ? AND ?`+salesLocation+`
-			UNION ALL
-			SELECT ri.product_id, p.name,
-			       -ri.quantity,
-			       -ri.net_amount,
-			       -(ri.net_amount - (ri.quantity * ri.unit_cost))
-			FROM sale_return_items ri
-			JOIN sale_returns r ON r.id = ri.return_id
-			JOIN products p ON p.id = ri.product_id
-			WHERE r.business_id = ? AND r.status = 'completed' AND r.created_at BETWEEN ? AND ?`+returnsLocation+`
-		) t
-		GROUP BY product_id, product_name
-		ORDER BY profit DESC
-		LIMIT ?
-	`, args...).Scan(&out).Error
-	return out, err
+	out := make([]ProductPerformance, 0, len(snapshot.ByProduct))
+	for _, metric := range snapshot.ByProduct {
+		out = append(out, ProductPerformance{
+			ProductID:    metric.ProductID,
+			ProductName:  metric.ProductName,
+			QuantitySold: metric.Quantity,
+			Revenue:      metric.Revenue,
+			Profit:       metric.Profit(),
+		})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Profit != out[j].Profit {
+			return out[i].Profit > out[j].Profit
+		}
+		if out[i].ProductName != out[j].ProductName {
+			return out[i].ProductName < out[j].ProductName
+		}
+		return out[i].ProductID.String() < out[j].ProductID.String()
+	})
+	if limit >= 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 func (r *repository) SlowMoving(id uuid.UUID, cutoff time.Time, locationID *uuid.UUID) ([]SlowMovingProduct, error) {
 	var out []SlowMovingProduct

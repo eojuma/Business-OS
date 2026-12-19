@@ -5,8 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight, LogOut, Menu, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { OfflineBanner } from "@/components/offline-banner";
 import { GlobalSearchProvider, GlobalSearchTrigger } from "@/components/global-search";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { clearOfflineScope } from "@/lib/offline";
 import { useLocations } from "@/hooks/useLocations";
 import { usePermissions } from "@/hooks/usePermissions";
 import {
@@ -117,7 +119,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [closeNavigation, open]);
 
   /** Clears the session and returns to the sign-in screen. */
-  function logout() { localStorage.removeItem("token"); router.push("/login"); }
+  function logout() {
+    clearOfflineScope();
+    localStorage.removeItem("token");
+    router.push("/login");
+  }
   /** Toggles a group while keeping the persisted collapse preference intact. */
   function toggleGroup(groupId: string) {
     const isExpanded = !collapsed.includes(groupId) || revealedGroupId === groupId;
@@ -178,7 +184,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         })}
       </nav>
       <div className="mt-auto space-y-1 border-t border-border-subtle pt-4"><div className="mb-2 px-1"><ThemeToggle className="w-full justify-center" /></div><button onClick={logout} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-muted hover:bg-hover"><LogOut size={17}/> Sign out</button></div>
-    </aside><div className="md:pl-64"><main className="mx-auto min-h-[calc(100dvh-4rem)] max-w-[1480px] p-4 sm:p-6 md:min-h-dvh lg:p-8">{children}</main></div>
+    </aside><div className="md:pl-64"><OfflineBanner /><main className="mx-auto min-h-[calc(100dvh-4rem)] max-w-[1480px] p-4 sm:p-6 md:min-h-dvh lg:p-8">{children}</main></div>
     {open && <button aria-label="Close navigation overlay" className="fixed inset-0 z-30 bg-black/20 md:hidden" onClick={() => closeNavigation()}/>} 
   </div></GlobalSearchProvider>;
 }

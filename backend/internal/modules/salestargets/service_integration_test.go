@@ -18,6 +18,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const testTargetMonth = "2026-12"
+
 func setupTargetsIntegrationDB(t *testing.T) (*gorm.DB, uuid.UUID, uuid.UUID) {
 	t.Helper()
 	testDBURL := os.Getenv("TEST_DATABASE_URL")
@@ -184,21 +186,21 @@ func TestServiceCRUDAndProgress(t *testing.T) {
 
 	businessTarget, err := service.Create(CreateInput{
 		BusinessID:   businessID,
-		Month:        "2026-12",
+		Month:        testTargetMonth,
 		Scope:        ScopeBusiness,
 		TargetAmount: 10000,
 	})
 	if err != nil {
 		t.Fatalf("create business target: %v", err)
 	}
-	if businessTarget.Month != "2026-12" || businessTarget.ActualAmount != 7200 ||
+	if businessTarget.Month != testTargetMonth || businessTarget.ActualAmount != 7200 ||
 		businessTarget.RemainingAmount != 2800 || businessTarget.ProgressPercent != 72 ||
 		businessTarget.ThresholdReached || businessTarget.Achieved ||
 		businessTarget.Status != StatusInProgress || businessTarget.AlertThresholdPercent != 80 {
 		t.Fatalf("business target view = %+v", businessTarget)
 	}
 	if _, err := service.Create(CreateInput{
-		BusinessID: businessID, Month: "2026-12", Scope: ScopeBusiness, TargetAmount: 11000,
+		BusinessID: businessID, Month: testTargetMonth, Scope: ScopeBusiness, TargetAmount: 11000,
 	}); !errors.Is(err, ErrDuplicateTarget) {
 		t.Fatalf("duplicate business target err = %v", err)
 	}
@@ -206,7 +208,7 @@ func TestServiceCRUDAndProgress(t *testing.T) {
 	threshold := 50
 	productTarget, err := service.Create(CreateInput{
 		BusinessID:            businessID,
-		Month:                 "2026-12",
+		Month:                 testTargetMonth,
 		Scope:                 ScopeProduct,
 		ProductID:             &juice.ID,
 		TargetAmount:          2000,
@@ -224,7 +226,7 @@ func TestServiceCRUDAndProgress(t *testing.T) {
 
 	categoryTarget, err := service.Create(CreateInput{
 		BusinessID:   businessID,
-		Month:        "2026-12",
+		Month:        testTargetMonth,
 		Scope:        ScopeCategory,
 		Category:     " beverages ",
 		TargetAmount: 2000,
@@ -237,7 +239,7 @@ func TestServiceCRUDAndProgress(t *testing.T) {
 		t.Fatalf("category target view = %+v", categoryTarget)
 	}
 	if _, err := service.Create(CreateInput{
-		BusinessID: businessID, Month: "2026-12", Scope: ScopeCategory,
+		BusinessID: businessID, Month: testTargetMonth, Scope: ScopeCategory,
 		Category: "BEVERAGES", TargetAmount: 2000,
 	}); !errors.Is(err, ErrDuplicateTarget) {
 		t.Fatalf("duplicate category target err = %v", err)
@@ -248,13 +250,13 @@ func TestServiceCRUDAndProgress(t *testing.T) {
 		input CreateInput
 		want  error
 	}{
-		{"amount", CreateInput{BusinessID: businessID, Month: "2026-12", Scope: ScopeBusiness, TargetAmount: 0}, ErrInvalidTargetAmount},
-		{"threshold", CreateInput{BusinessID: businessID, Month: "2026-12", Scope: ScopeBusiness, TargetAmount: 1000, AlertThresholdPercent: func() *int { v := 101; return &v }()}, ErrInvalidThreshold},
-		{"scope", CreateInput{BusinessID: businessID, Month: "2026-12", Scope: "branch", TargetAmount: 1000}, ErrInvalidScope},
+		{"amount", CreateInput{BusinessID: businessID, Month: testTargetMonth, Scope: ScopeBusiness, TargetAmount: 0}, ErrInvalidTargetAmount},
+		{"threshold", CreateInput{BusinessID: businessID, Month: testTargetMonth, Scope: ScopeBusiness, TargetAmount: 1000, AlertThresholdPercent: func() *int { v := 101; return &v }()}, ErrInvalidThreshold},
+		{"scope", CreateInput{BusinessID: businessID, Month: testTargetMonth, Scope: "branch", TargetAmount: 1000}, ErrInvalidScope},
 		{"month", CreateInput{BusinessID: businessID, Month: "2026-13", Scope: ScopeBusiness, TargetAmount: 1000}, ErrInvalidMonth},
-		{"product scope", CreateInput{BusinessID: businessID, Month: "2026-12", Scope: ScopeProduct, TargetAmount: 1000}, ErrInvalidTarget},
-		{"unknown product", CreateInput{BusinessID: businessID, Month: "2026-12", Scope: ScopeProduct, ProductID: func() *uuid.UUID { v := uuid.New(); return &v }(), TargetAmount: 1000}, ErrInvalidProduct},
-		{"unknown category", CreateInput{BusinessID: businessID, Month: "2026-12", Scope: ScopeCategory, Category: "Missing", TargetAmount: 1000}, ErrInvalidCategory},
+		{"product scope", CreateInput{BusinessID: businessID, Month: testTargetMonth, Scope: ScopeProduct, TargetAmount: 1000}, ErrInvalidTarget},
+		{"unknown product", CreateInput{BusinessID: businessID, Month: testTargetMonth, Scope: ScopeProduct, ProductID: func() *uuid.UUID { v := uuid.New(); return &v }(), TargetAmount: 1000}, ErrInvalidProduct},
+		{"unknown category", CreateInput{BusinessID: businessID, Month: testTargetMonth, Scope: ScopeCategory, Category: "Missing", TargetAmount: 1000}, ErrInvalidCategory},
 	}
 	for _, tt := range invalidInputs {
 		t.Run(tt.name, func(t *testing.T) {
@@ -264,7 +266,7 @@ func TestServiceCRUDAndProgress(t *testing.T) {
 		})
 	}
 
-	views, err := service.List(businessID, "2026-12")
+	views, err := service.List(businessID, testTargetMonth)
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
@@ -312,7 +314,7 @@ func TestServiceCRUDAndProgress(t *testing.T) {
 	if err := service.Delete(businessTarget.ID, otherBusiness); !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("cross-business delete err = %v", err)
 	}
-	if otherViews, err := service.List(otherBusiness, "2026-12"); err != nil || len(otherViews) != 0 {
+	if otherViews, err := service.List(otherBusiness, testTargetMonth); err != nil || len(otherViews) != 0 {
 		t.Fatalf("other business list = %+v, %v", otherViews, err)
 	}
 	if empty, err := service.List(businessID, "2027-01"); err != nil || len(empty) != 0 {
@@ -325,7 +327,7 @@ func TestServiceCRUDAndProgress(t *testing.T) {
 	if err := service.Delete(businessTarget.ID, businessID); !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("second delete err = %v", err)
 	}
-	views, err = service.List(businessID, "2026-12")
+	views, err = service.List(businessID, testTargetMonth)
 	if err != nil || len(views) != 2 {
 		t.Fatalf("list after delete = %+v, %v", views, err)
 	}

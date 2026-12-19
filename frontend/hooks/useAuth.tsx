@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useState, ReactNode } from "react";
 import { api } from "@/lib/api";
+import { setOfflineScopeFromUser } from "@/lib/offline";
 
 export type User = {
   id: string;
@@ -57,6 +58,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void fetchUser();
   }, [fetchUser]);
+
+  useEffect(() => {
+    setOfflineScopeFromUser(user);
+  }, [user]);
 
   useEffect(() => {
     const refresh = () => {

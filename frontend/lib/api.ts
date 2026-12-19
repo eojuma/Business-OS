@@ -1,4 +1,5 @@
 import axios from "axios";
+import { clearOfflineScope, setOfflineScopeFromToken } from "./offline";
 
 const AUTH_ROUTES = ["/auth/login", "/auth/register", "/auth/google"];
 const AUTH_PAGES = ["/login", "/signup"];
@@ -76,8 +77,6 @@ export function shouldThrottleRedirect(
 
 function handleUnauthorized(failedAuth: string | undefined): void {
   if (typeof window === "undefined") return;
-  const now = Date.now();
-  if (shouldThrottleRedirect(lastRedirectAt, now)) return;
 
   let currentToken: string | null = null;
   try {
@@ -86,6 +85,11 @@ function handleUnauthorized(failedAuth: string | undefined): void {
     // Storage can be unavailable; fall through to the redirect below.
   }
   if (!isCurrentSession(failedAuth, currentToken)) return;
+
+  clearOfflineScope();
+
+  const now = Date.now();
+  if (shouldThrottleRedirect(lastRedirectAt, now)) return;
 
   // A cooldown rather than a permanent flag: it collapses parallel 401s but
   // still allows a later attempt if the navigation is blocked or the page is
@@ -111,6 +115,7 @@ api.interceptors.request.use((config) => {
     const token = localStorage.getItem("token");
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+      setOfflineScopeFromToken(token);
     }
   }
   return config;

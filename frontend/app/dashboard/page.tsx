@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { api } from "@/lib/api";
 import { AlertTriangle, ArrowUpRight, CircleDollarSign, CreditCard, Package, ShoppingCart, TrendingUp } from "lucide-react";
 import { PageHeader, StatCard, formatMoney } from "@/components/app-shell";
+import { SalesTargetProgress } from "@/components/sales-target-progress";
 import { useAuth } from "@/hooks/useAuth";
 import { usePermissions } from "@/hooks/usePermissions";
 import { PERMISSIONS } from "@/lib/permissions";
@@ -89,6 +90,7 @@ function DashboardContent() {
         <StatCard label="Customer credit" value={formatMoney(d.customer_credit)} note="Outstanding balance" icon={CreditCard} tone="amber" />
         <StatCard label="Low stock items" value={String(d.low_stock_count)} note={`${d.units_sold} units sold`} icon={Package} tone={d.low_stock_count > 0 ? "amber" : "green"} />
       </div>
+      <SalesTargetProgress className="mt-6" />
       <div className="mt-6 grid gap-6 xl:grid-cols-[1.35fr_.65fr]">
         <section className="panel p-5">
           <div className="mb-5 flex items-center justify-between">

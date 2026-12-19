@@ -11,6 +11,7 @@ const (
 	TypeCreditLimit    = "credit_limit"
 	TypeReorderDraft   = "reorder_draft"
 	TypeCreditReminder = "credit_reminder"
+	TypeSalesTarget    = "sales_target"
 
 	SeverityInfo     = "info"
 	SeverityWarning  = "warning"

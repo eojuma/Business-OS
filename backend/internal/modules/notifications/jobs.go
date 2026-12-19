@@ -6,6 +6,8 @@ import (
 	"log"
 	"time"
 
+	"github.com/businessos/backend/internal/modules/salestargets"
+	"github.com/businessos/backend/internal/shared/salesmetrics"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -249,6 +251,126 @@ func (g *Generator) NotifyReorderDraft(businessID, purchaseID uuid.UUID, poNumbe
 	})
 }
 
+func salesTargetLabel(target salestargets.Target) string {
+	switch target.Scope {
+	case salestargets.ScopeProduct:
+		if target.ProductName != "" {
+			return target.ProductName
+		}
+		return "Product"
+	case salestargets.ScopeCategory:
+		if target.Category != "" {
+			return "Category: " + target.Category
+		}
+		return "Category"
+	default:
+		return "All sales"
+	}
+}
+
+// GenerateSalesTargetAlerts creates threshold and achievement alerts for
+// current-month sales targets. Each milestone is recorded once per target and
+// stays deduplicated even after the notification is read, so the scheduler
+// does not spam the same alert until the target itself changes.
+func (g *Generator) GenerateSalesTargetAlerts() (int, error) {
+	month, err := salestargets.ParseMonth("")
+	if err != nil {
+		return 0, err
+	}
+	repo := salestargets.NewRepository(g.db)
+	targets, err := repo.ListAllByMonth(context.Background(), month)
+	if err != nil {
+		return 0, err
+	}
+	byBusiness := make(map[uuid.UUID][]salestargets.Target)
+	for _, target := range targets {
+		byBusiness[target.BusinessID] = append(byBusiness[target.BusinessID], target)
+	}
+
+	created := 0
+	for businessID, list := range byBusiness {
+		snapshot, err := salesmetrics.Load(g.db, businessID, month, month.AddDate(0, 1, 0), nil)
+		if err != nil {
+			return created, err
+		}
+		var recipient string
+		if err := g.db.Raw(`
+			SELECT COALESCE((SELECT u.email FROM users u
+			                 WHERE u.business_id = ? AND u.role IN ('owner', 'admin')
+			                 ORDER BY u.created_at ASC LIMIT 1), '')
+		`, businessID).Scan(&recipient).Error; err != nil {
+			return created, err
+		}
+
+		for _, target := range list {
+			actual := salestargets.ActualForTarget(target, snapshot)
+			progress := salestargets.CalculateProgress(target.TargetAmount, actual, target.AlertThresholdPercent)
+			label := salesTargetLabel(target)
+			monthLabel := target.Month.UTC().Format("January 2006")
+
+			type milestone struct {
+				key      string
+				severity string
+				title    string
+				message  string
+				reached  bool
+			}
+			milestones := []milestone{
+				{
+					key:      salestargets.MilestoneThreshold,
+					severity: SeverityWarning,
+					title:    "Sales target threshold reached: " + label,
+					message: fmt.Sprintf("%s reached %d%% of its %s sales target (%s of %s).",
+						label, target.AlertThresholdPercent, monthLabel,
+						formatCents(progress.ActualAmount), formatCents(target.TargetAmount)),
+					reached: progress.ThresholdReached && target.AlertThresholdPercent < 100,
+				},
+				{
+					key:      salestargets.MilestoneAchieved,
+					severity: SeverityCritical,
+					title:    "Sales target achieved: " + label,
+					message: fmt.Sprintf("%s reached its %s sales target (%s of %s).",
+						label, monthLabel,
+						formatCents(progress.ActualAmount), formatCents(target.TargetAmount)),
+					reached: progress.Achieved,
+				},
+			}
+
+			for _, m := range milestones {
+				if !m.reached {
+					continue
+				}
+				claimed := false
+				err := g.db.Transaction(func(tx *gorm.DB) error {
+					ok, err := repo.ClaimAlertTx(tx, target.ID, m.key)
+					if err != nil || !ok {
+						return err
+					}
+					claimed = true
+					entityID := target.ID
+					return tx.Create(&Notification{
+						BusinessID: businessID,
+						Type:       TypeSalesTarget,
+						Severity:   m.severity,
+						Recipient:  recipient,
+						Title:      m.title,
+						Message:    m.message,
+						EntityID:   &entityID,
+						EntityName: label,
+					}).Error
+				})
+				if err != nil {
+					return created, err
+				}
+				if claimed {
+					created++
+				}
+			}
+		}
+	}
+	return created, nil
+}
+
 // Run executes every generation pass once and logs a summary.
 func (g *Generator) Run() {
 	if n, err := g.GenerateLowStock(); err != nil {
@@ -261,6 +383,12 @@ func (g *Generator) Run() {
 		log.Printf("notifications: credit-limit generation failed: %v", err)
 	} else if n > 0 {
 		log.Printf("notifications: generated %d credit-limit alert(s)", n)
+	}
+
+	if n, err := g.GenerateSalesTargetAlerts(); err != nil {
+		log.Printf("notifications: sales-target generation failed: %v", err)
+	} else if n > 0 {
+		log.Printf("notifications: generated %d sales-target alert(s)", n)
 	}
 }
 

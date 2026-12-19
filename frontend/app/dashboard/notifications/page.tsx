@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
-import { AlertTriangle, Bell, BellOff, CheckCheck, CreditCard, Package, RefreshCw } from "lucide-react";
+import { AlertTriangle, Bell, BellOff, CheckCheck, CreditCard, Package, RefreshCw, Target } from "lucide-react";
 
 type Notification = {
   id: string;
@@ -26,6 +26,7 @@ const severityStyles: Record<string, string> = {
 function typeIcon(type: string) {
   if (type === "low_stock") return Package;
   if (type === "credit_limit") return CreditCard;
+  if (type === "sales_target") return Target;
   return AlertTriangle;
 }
 

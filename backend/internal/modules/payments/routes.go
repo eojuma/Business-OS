@@ -6,23 +6,24 @@ import (
 	"github.com/businessos/backend/internal/modules/finance"
 	"github.com/businessos/backend/internal/modules/invoices"
 	"github.com/businessos/backend/internal/modules/suppliers"
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/businessos/backend/internal/shared/middleware"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
 
 // RegisterRoutes mounts public webhooks and protected payments endpoints.
-func RegisterRoutes(public *gin.RouterGroup, protected *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
+func RegisterRoutes(public *gin.RouterGroup, protected *gin.RouterGroup, db *gorm.DB, cfg *config.Config, publishers ...events.Publisher) {
 	repo := NewRepository(db)
 	client := NewMpesaClient(cfg)
 
 	var invSvc invoices.Service
 	if db != nil {
-		invSvc = invoices.NewService(invoices.NewRepository(db))
+		invSvc = invoices.NewService(invoices.NewRepository(db), publishers...)
 	}
 	var custSvc customers.Service
 	if db != nil {
-		custSvc = customers.NewService(customers.NewRepository(db))
+		custSvc = customers.NewService(customers.NewRepository(db), publishers...)
 	}
 	var finSvc finance.Service
 	if db != nil {
@@ -30,7 +31,7 @@ func RegisterRoutes(public *gin.RouterGroup, protected *gin.RouterGroup, db *gor
 	}
 	var supSvc suppliers.Service
 	if db != nil {
-		supSvc = suppliers.NewService(suppliers.NewRepository(db))
+		supSvc = suppliers.NewService(suppliers.NewRepository(db), publishers...)
 	}
 
 	svc := NewService(repo, client, cfg, invSvc, custSvc, finSvc, supSvc)

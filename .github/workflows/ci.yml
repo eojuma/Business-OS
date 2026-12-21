@@ -236,6 +236,127 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+  shared-test:
+    name: Shared Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run shared:build
+
+      - name: Type check shared package
+        run: npm run shared:typecheck
+
+      - name: Run shared tests
+        run: npm run shared:test
+
+  mobile-lint:
+    name: Mobile Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run shared:build
+
+      - name: Run ESLint
+        run: npm run mobile:lint
+
+  mobile-typecheck:
+    name: Mobile Type Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run shared:build
+
+      - name: Run TypeScript type check
+        run: npm run mobile:typecheck
+
+  mobile-test:
+    name: Mobile Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run shared:build
+
+      - name: Run Jest tests
+        run: npm run mobile:test
+
+  mobile-export:
+    name: Mobile Export (Android & iOS)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared package
+        run: npm run shared:build
+
+      - name: Export Android and iOS bundles
+        run: npm run mobile:export
+        env:
+          EXPO_NO_TELEMETRY: '1'
+          CI: '1'
+
   docker-build:
     name: Docker Build
     runs-on: ubuntu-latest
@@ -267,7 +388,7 @@ jobs:
   ci-summary:
     name: CI Summary
     runs-on: ubuntu-latest
-    needs: [backend-build, backend-vet, backend-fmt, backend-lint, backend-test, frontend-lint, frontend-test, frontend-typecheck, frontend-build]
+    needs: [backend-build, backend-vet, backend-fmt, backend-lint, backend-test, frontend-lint, frontend-test, frontend-typecheck, frontend-build, shared-test, mobile-lint, mobile-typecheck, mobile-test, mobile-export]
     if: always()
     steps:
       - name: Check job statuses
@@ -282,6 +403,11 @@ jobs:
           echo "frontend-test: ${{ needs.frontend-test.result }}"
           echo "frontend-typecheck: ${{ needs.frontend-typecheck.result }}"
           echo "frontend-build: ${{ needs.frontend-build.result }}"
+          echo "shared-test: ${{ needs.shared-test.result }}"
+          echo "mobile-lint: ${{ needs.mobile-lint.result }}"
+          echo "mobile-typecheck: ${{ needs.mobile-typecheck.result }}"
+          echo "mobile-test: ${{ needs.mobile-test.result }}"
+          echo "mobile-export: ${{ needs.mobile-export.result }}"
           
           if [[ "${{ needs.backend-build.result }}" != "success" ]] || \
              [[ "${{ needs.backend-vet.result }}" != "success" ]] || \
@@ -291,7 +417,12 @@ jobs:
              [[ "${{ needs.frontend-lint.result }}" != "success" ]] || \
              [[ "${{ needs.frontend-test.result }}" != "success" ]] || \
              [[ "${{ needs.frontend-typecheck.result }}" != "success" ]] || \
-             [[ "${{ needs.frontend-build.result }}" != "success" ]]; then
+             [[ "${{ needs.frontend-build.result }}" != "success" ]] || \
+             [[ "${{ needs.shared-test.result }}" != "success" ]] || \
+             [[ "${{ needs.mobile-lint.result }}" != "success" ]] || \
+             [[ "${{ needs.mobile-typecheck.result }}" != "success" ]] || \
+             [[ "${{ needs.mobile-test.result }}" != "success" ]] || \
+             [[ "${{ needs.mobile-export.result }}" != "success" ]]; then
             echo "::error::One or more CI jobs failed"
             exit 1
           fi

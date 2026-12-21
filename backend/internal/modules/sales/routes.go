@@ -9,6 +9,7 @@ import (
 	"github.com/businessos/backend/internal/modules/notifications"
 	"github.com/businessos/backend/internal/modules/pricing"
 	"github.com/businessos/backend/internal/modules/products"
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -66,19 +67,19 @@ func (a *customerResolverAdapter) ResolveWalkIn(businessID uuid.UUID, name, phon
 	return c.ID, nil
 }
 
-func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
+func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config, publishers ...events.Publisher) {
 	repo := NewRepository(db)
 	inventoryRepo := inventory.NewRepository(db)
 	productsRepo := products.NewRepository(db)
 	customersRepo := customers.NewRepository(db)
-	customersSvc := customers.NewService(customersRepo)
+	customersSvc := customers.NewService(customersRepo, publishers...)
 
 	inventoryMover := &inventoryAdapter{repo: inventoryRepo}
 	customerCharger := &customerAdapter{svc: customersSvc}
 	customerResolver := &customerResolverAdapter{svc: customersSvc}
 
 	pricingSvc := pricing.NewService(pricing.NewRepository(db))
-	svc := NewService(repo, inventoryMover, productsRepo, customerCharger, notifications.NewGenerator(db), customerResolver, pricingSvc)
+	svc := NewService(repo, inventoryMover, productsRepo, customerCharger, notifications.NewGenerator(db, publishers...), customerResolver, pricingSvc, publishers...)
 	handler := NewHandler(svc)
 
 	group := rg.Group("/sales")

@@ -184,6 +184,7 @@ Business-OS/
 │   ├── RBAC.md                      Role and permission matrix
 │   ├── AUDIT.md                     Audit trail and retention policy
 │   ├── INTEGRATIONS.md              Public API, API keys and webhooks
+│   ├── CURRENCY_CONVERTER.md        Currency converter module and wiring
 │   └── OCR.md                       Receipt OCR flow
 ├── docker-compose.yml               Postgres, Redis, API, web
 ├── Makefile                         Common local tasks

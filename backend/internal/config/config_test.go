@@ -47,6 +47,15 @@ func TestLoadNormalizesAppEnv(t *testing.T) {
 	}
 }
 
+func TestLoadReadsIntegrationLimits(t *testing.T) {
+	t.Setenv("API_RATE_LIMIT_PER_MINUTE", "45")
+	t.Setenv("WEBHOOK_MAX_ATTEMPTS", "9")
+	cfg := Load()
+	if cfg.APIRateLimitPerMinute != 45 || cfg.WebhookMaxAttempts != 9 {
+		t.Fatalf("integration limits = %d/%d, want 45/9", cfg.APIRateLimitPerMinute, cfg.WebhookMaxAttempts)
+	}
+}
+
 func TestIsProductionNormalizesAppEnv(t *testing.T) {
 	for _, env := range []string{"production", "Production", " PRODUCTION "} {
 		if !(&Config{AppEnv: env}).IsProduction() {

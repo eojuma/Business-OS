@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   BarChart3,
   Bell,
   Boxes,
@@ -61,6 +62,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Finance",
     items: [
       { href: "/dashboard/finance", label: "Finance", icon: CircleDollarSign, permission: PERMISSIONS.financeRead },
+      { href: "/dashboard/currency-converter", label: "Currency converter", icon: ArrowLeftRight, permission: PERMISSIONS.financeRead },
       { href: "/dashboard/reports", label: "Reports", icon: Contact, permission: PERMISSIONS.reportsRead },
       { href: "/dashboard/analytics", label: "Analytics", icon: BarChart3, permission: PERMISSIONS.analyticsRead },
     ],

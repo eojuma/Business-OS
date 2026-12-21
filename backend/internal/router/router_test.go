@@ -30,6 +30,12 @@ func TestEveryProtectedRouteHasAPermission(t *testing.T) {
 		"POST /api/v1/payments/mpesa/callback/c2b-confirm":  true,
 		"POST /api/v1/payments/mpesa/callback/b2c-result":   true,
 		"POST /api/v1/payments/mpesa/callback/b2c-timeout":  true,
+		"GET /api/v1/public/products":                       true,
+		"GET /api/v1/public/inventory/levels":               true,
+		"GET /api/v1/public/sales":                          true,
+		"GET /api/v1/public/customers":                      true,
+		"GET /api/v1/public/suppliers":                      true,
+		"GET /api/v1/public/analytics/overview":             true,
 	}
 
 	for _, route := range engine.Routes() {

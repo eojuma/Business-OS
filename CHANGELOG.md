@@ -8,6 +8,12 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- Public API and outbound webhooks: business-scoped API keys with scopes,
+  expiry and rotation; rate-limited `/api/v1/public/*` read endpoints; webhook
+  subscriptions for `sale.created`, `purchase.received`, `payment.recorded`
+  and `stock.low` with HMAC signatures, backoff retries, delivery logs and
+  manual retry.
+
 - CSV exports for products, sales, purchases, customers, suppliers and
   expenses. Each page has an export action that reuses the current filters.
   Files are UTF-8 with a BOM for Excel, stream row by row, and guard against

@@ -26,7 +26,7 @@ describe("navigation groups", () => {
     expect(shape).toEqual([
       { label: "Sales", items: ["Overview", "Sales", "Invoices", "Purchases", "Deliveries"] },
       { label: "Inventory", items: ["Products", "Locations", "Inventory", "Receipt OCR"] },
-      { label: "Finance", items: ["Finance", "Reports", "Analytics"] },
+      { label: "Finance", items: ["Finance", "Currency converter", "Reports", "Analytics"] },
       { label: "People", items: ["Customers", "Suppliers"] },
       { label: "System", items: ["Notifications", "Audit log", "AI assistant", "Settings"] },
     ]);
@@ -56,6 +56,7 @@ describe("navigation groups", () => {
       "/dashboard/inventory",
       "/dashboard/receipts",
       "/dashboard/finance",
+      "/dashboard/currency-converter",
       "/dashboard/reports",
       "/dashboard/analytics",
       "/dashboard/customers",

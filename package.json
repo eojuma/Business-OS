@@ -1,0 +1,21 @@
+{
+  "name": "business-os",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "shared:build": "npm run build --workspace @business-os/shared",
+    "shared:typecheck": "npm run typecheck --workspace @business-os/shared",
+    "shared:test": "npm run test --workspace @business-os/shared",
+    "mobile:start": "npm run start --workspace @business-os/mobile",
+    "mobile:lint": "npm run lint --workspace @business-os/mobile",
+    "mobile:typecheck": "npm run typecheck --workspace @business-os/mobile",
+    "mobile:test": "npm run test --workspace @business-os/mobile",
+    "mobile:export": "npm run export:all --workspace @business-os/mobile",
+    "check:shared": "npm run shared:typecheck && npm run shared:test",
+    "check:mobile": "npm run shared:build && npm run mobile:lint && npm run mobile:typecheck && npm run mobile:test && npm run mobile:export"
+  }
+}

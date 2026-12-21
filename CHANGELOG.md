@@ -8,6 +8,11 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- Currency converter under Finance: live ECB reference rates via Frankfurter,
+  30 supported currencies, instant conversion with JPY/KRW 4-decimal rounding,
+  swap control, 15-minute cached rates, inline validation, loading/error
+  states, accessible controls, and persisted last-used currency pair.
+
 - Public API and outbound webhooks: business-scoped API keys with scopes,
   expiry and rotation; rate-limited `/api/v1/public/*` read endpoints; webhook
   subscriptions for `sale.created`, `purchase.received`, `payment.recorded`

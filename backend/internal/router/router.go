@@ -14,6 +14,7 @@ import (
 	"github.com/businessos/backend/internal/modules/deliveries"
 	"github.com/businessos/backend/internal/modules/exports"
 	"github.com/businessos/backend/internal/modules/finance"
+	"github.com/businessos/backend/internal/modules/integrations"
 	"github.com/businessos/backend/internal/modules/inventory"
 	"github.com/businessos/backend/internal/modules/invoices"
 	"github.com/businessos/backend/internal/modules/locations"
@@ -55,6 +56,7 @@ func New(db *gorm.DB, cfg *config.Config) (*gin.Engine, func(context.Context)) {
 	})
 
 	v1 := r.Group("/api/v1")
+	publisher := integrations.NewPublisher(db)
 
 	waitAuthBackground := auth.RegisterRoutes(v1, db, cfg)
 	business.RegisterRoutes(v1, db, cfg)
@@ -63,28 +65,30 @@ func New(db *gorm.DB, cfg *config.Config) (*gin.Engine, func(context.Context)) {
 	protected.Use(middleware.RequireAuth(cfg, middleware.RoleFromDB(db)), middleware.RequireRoutePermission(), audit.Middleware(db))
 	{
 		locations.RegisterRoutes(protected, db, cfg)
-		inventory.RegisterRoutes(protected, db, cfg)
+		inventory.RegisterRoutes(protected, db, cfg, publisher)
 		products.RegisterRoutes(protected, db, cfg)
-		customers.RegisterRoutes(protected, db, cfg)
+		customers.RegisterRoutes(protected, db, cfg, publisher)
 		exports.RegisterRoutes(protected, db, cfg)
-		suppliers.RegisterRoutes(protected, db, cfg)
+		suppliers.RegisterRoutes(protected, db, cfg, publisher)
 		taxrates.RegisterRoutes(protected, db, cfg)
 		pricing.RegisterRoutes(protected, db, cfg)
-		sales.RegisterRoutes(protected, db, cfg)
+		sales.RegisterRoutes(protected, db, cfg, publisher)
 		salestargets.RegisterRoutes(protected, db, cfg)
-		purchases.RegisterRoutes(protected, db, cfg)
+		purchases.RegisterRoutes(protected, db, cfg, publisher)
 		deliveries.RegisterRoutes(protected, db, cfg)
 		finance.RegisterRoutes(protected, db, cfg)
 		reports.RegisterRoutes(protected, db, cfg)
 		notifications.RegisterRoutes(protected, db, cfg)
 		analytics.RegisterRoutes(protected, db, cfg)
-		assistant.RegisterRoutes(protected, db, cfg)
-		receipts.RegisterRoutes(protected, db, cfg)
-		invoices.RegisterRoutes(protected, db, cfg)
+		assistant.RegisterRoutes(protected, db, cfg, publisher)
+		receipts.RegisterRoutes(protected, db, cfg, publisher)
+		invoices.RegisterRoutes(protected, db, cfg, publisher)
 		audit.RegisterRoutes(protected, db, cfg)
 		search.RegisterRoutes(protected, db, cfg)
-		payments.RegisterRoutes(v1, protected, db, cfg)
+		payments.RegisterRoutes(v1, protected, db, cfg, publisher)
+		integrations.RegisterManagementRoutes(protected, db, cfg)
 	}
+	integrations.RegisterPublicRoutes(v1, db, cfg)
 
 	return r, waitAuthBackground
 }

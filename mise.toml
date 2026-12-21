@@ -4,7 +4,7 @@
 
 [tools]
 go = "1.25.0"
-node = "20"
+node = "24"
 golangci-lint = "2.15.0"
 
 # ---------------------------------------------------------------- frontend
@@ -39,6 +39,58 @@ mise run frontend:install
 mise run frontend:lint
 mise run frontend:typecheck
 mise run frontend:build
+'''
+
+# ---------------------------------------------------- shared and mobile apps
+
+[tasks."mobile:install"]
+description = "Install root workspace dependencies for shared and mobile"
+run = "npm ci"
+
+[tasks."shared:build"]
+description = "Build @business-os/shared (same as CI Shared Test)"
+run = "npm run shared:build"
+
+[tasks."shared:test"]
+description = "Type check and test @business-os/shared (same as CI Shared Test)"
+run = '''
+set -e
+npm run shared:build
+npm run shared:typecheck
+npm run shared:test
+'''
+
+[tasks."mobile:lint"]
+description = "Run ESLint for the mobile app (same as CI Mobile Lint)"
+run = "npm run mobile:lint"
+
+[tasks."mobile:typecheck"]
+description = "Run TypeScript type check for the mobile app (same as CI Mobile Type Check)"
+run = "npm run mobile:typecheck"
+
+[tasks."mobile:test"]
+description = "Run Jest tests for the mobile app (same as CI Mobile Test)"
+run = "npm run mobile:test"
+
+[tasks."mobile:export"]
+description = "Export Android and iOS bundles with Expo (same as CI Mobile Export)"
+run = '''
+set -e
+export EXPO_NO_TELEMETRY=1
+export CI=1
+npm run mobile:export
+'''
+
+[tasks."mobile:check"]
+description = "Run all shared and mobile CI checks"
+run = '''
+set -e
+mise run mobile:install
+mise run shared:test
+mise run mobile:lint
+mise run mobile:typecheck
+mise run mobile:test
+mise run mobile:export
 '''
 
 # ----------------------------------------------------------------- backend
@@ -146,6 +198,7 @@ set -e
 unset TEST_DATABASE_URL
 mise run backend:check
 mise run frontend:check
+mise run mobile:check
 '''
 
 [tasks.check]
@@ -164,4 +217,5 @@ mise run frontend:install
 mise run frontend:lint
 mise run frontend:typecheck
 mise run frontend:build
+mise run mobile:check
 '''

@@ -1,0 +1,24 @@
+{
+  "name": "@business-os/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Platform-neutral Business OS API client, schemas, permissions and business helpers",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.3",
+    "vitest": "^2.1.9"
+  }
+}

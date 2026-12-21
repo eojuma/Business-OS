@@ -8,6 +8,16 @@ All notable changes to Business OS are documented here. The format follows
 
 ### Added
 
+- Expo / React Native mobile app in `apps/mobile` with TypeScript, Expo
+  Router, SecureStore JWT sessions and expiry handling, RBAC-aware tabs,
+  dashboard metrics, inventory search and low stock, product detail with stock
+  movements, cash and credit sale entry with server-side preview, an assistant
+  flow with explicit sale confirmation, loading/empty/offline/error states,
+  pull-to-refresh, web-matched light and dark themes, accessibility, tests and
+  mobile CI lint/typecheck/test/export jobs. Shared API client, zod schemas,
+  permissions and helpers live in `packages/shared` (`@business-os/shared`).
+  Setup and API connection details are in `docs/MOBILE.md`.
+
 - Currency converter under Finance: live ECB reference rates via Frankfurter,
   30 supported currencies, instant conversion with JPY/KRW 4-decimal rounding,
   swap control, 15-minute cached rates, inline validation, loading/error

@@ -49,6 +49,7 @@ The backend is a Go modular monolith (Gin + GORM + PostgreSQL + Redis). The fron
 | Notifications | Yes | — | Low-stock alerts with severity and product context; polling API |
 | Assistant | Yes | Yes | Sale preview with confirmation; multi-conversation history in a drawer, auto-titled and renameable chats, quick actions |
 | Receipt OCR | Yes | Yes | Photo to extracted line items, reviewed before saving |
+| Mobile app | Yes | Yes (Expo) | Dashboard, inventory, product detail, sales entry, assistant and account; see [docs/MOBILE.md](docs/MOBILE.md) |
 
 ### Supplier aging
 
@@ -125,8 +126,10 @@ spreadsheet formula are prefixed with an apostrophe.
 | Data | PostgreSQL 16, Redis 7 |
 | Auth | JWT (HS256); Google ID-token verification for social sign-in |
 | Web | Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS 3.4 |
+| Mobile | Expo SDK 58, React Native 0.88, Expo Router, TypeScript |
+| Shared package | `@business-os/shared`: API client, zod schemas, RBAC permissions, formatting and business helpers |
 | Packaging | Docker and Docker Compose for local; container build verified in CI |
-| CI | GitHub Actions: build, vet, formatting, lint, tests, frontend typecheck/build |
+| CI | GitHub Actions: build, vet, formatting, lint, tests, web typecheck/build, shared tests, mobile lint/typecheck/tests/export |
 
 Design rules enforced across the codebase:
 
@@ -142,6 +145,10 @@ Design rules enforced across the codebase:
 
 ```
 Business-OS/
+├── apps/
+│   └── mobile/                      Expo / React Native app (see docs/MOBILE.md)
+├── packages/
+│   └── shared/                      @business-os/shared API client, schemas, permissions and helpers
 ├── backend/
 │   ├── cmd/api/                     API entrypoint; migrations and CLI subcommands
 │   ├── Dockerfile                   Multi-stage Go build
@@ -185,7 +192,9 @@ Business-OS/
 │   ├── AUDIT.md                     Audit trail and retention policy
 │   ├── INTEGRATIONS.md              Public API, API keys and webhooks
 │   ├── CURRENCY_CONVERTER.md        Currency converter module and wiring
+│   ├── MOBILE.md                    Expo mobile app setup, API connection and screens
 │   └── OCR.md                       Receipt OCR flow
+├── package.json                     Root npm workspaces for apps/mobile and packages/shared
 ├── docker-compose.yml               Postgres, Redis, API, web
 ├── Makefile                         Common local tasks
 ├── mise.toml                        CI-equivalent local task definitions
@@ -220,7 +229,7 @@ Not every module owns data. `reports` reads other modules' tables directly, and 
 | Tool | Version | Notes |
 |---|---|---|
 | Go | 1.25 | `go.mod` pins the toolchain used by CI |
-| Node.js | 20 | Used by the frontend and CI |
+| Node.js | 24 | Used by the web, mobile, shared package and CI; Expo SDK 58 requires Node 22.13+ or 24.3+ |
 | Docker Engine + Compose | current | Runs PostgreSQL and Redis (and optionally the app) |
 | GNU Make | any | Convenience targets |
 | mise | optional | Reproduces the CI toolchain and checks (`mise run check`) |
@@ -233,6 +242,12 @@ cp frontend/.env.example frontend/.env
 ```
 
 The templates are host-oriented (`DB_HOST=localhost`, `REDIS_URL=redis://localhost:6379`). Docker Compose overrides both with the service names (`postgres`, `redis`), so the same file works in either mode.
+
+For the mobile app, copy the Expo template and set the API base URL reachable from your simulator or device:
+
+```bash
+cp apps/mobile/.env.example apps/mobile/.env.local
+```
 
 Settings worth checking before the first run:
 
@@ -274,6 +289,18 @@ npm run dev
 ```
 
 Do not run the containerised web service and `npm run dev` at the same time: both bind port 3000, and a port mismatch against `FRONTEND_URL` surfaces as a CORS failure at sign-in.
+
+### 3b. Run the mobile app
+
+With the API running, install the root workspaces, build the shared package and start Expo:
+
+```bash
+npm ci
+npm run shared:build
+npm run mobile:start
+```
+
+Press `i` for the iOS simulator, `a` for the Android emulator, or scan the QR code with Expo Go. Use `EXPO_PUBLIC_API_URL=http://10.0.2.2:8080/api/v1` for the Android emulator and your host's LAN address for physical devices. Expo inlines `EXPO_PUBLIC_*` variables at bundle time, so restart the bundler after changing them. Full setup, screens, permissions and troubleshooting are in [docs/MOBILE.md](docs/MOBILE.md).
 
 ### 4. Database lifecycle
 
@@ -397,6 +424,12 @@ mise run db:test:up   # start the test PostgreSQL instance
 | `NEXT_PUBLIC_API_URL` | API base URL including `/api/v1` (for example `http://localhost:8080/api/v1`) |
 | `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | Same client ID as `GOOGLE_CLIENT_ID`; inlined at build time |
 
+### Mobile
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `EXPO_PUBLIC_API_URL` | `http://localhost:8080/api/v1` | API base URL including `/api/v1`; inlined by Expo at build time. Use `http://10.0.2.2:8080/api/v1` on the Android emulator and a LAN address on physical devices |
+
 ---
 
 ## Theming
@@ -423,6 +456,8 @@ New components must use the semantic tokens defined in `frontend/app/globals.css
 
 Each token has a light value on `:root` and a dark value under `.dark`, so token classes need no `dark:` variants. Values are space-separated RGB channels, so opacity modifiers such as `bg-primary/10` work.
 
+The mobile app mirrors these values in `apps/mobile/src/theme/tokens.ts` and exposes the same `light`, `dark` and `system` choices in the Account screen and login header. Its preference is stored in SecureStore under `business_os_theme`; see [docs/MOBILE.md](docs/MOBILE.md).
+
 ---
 
 ## Testing and quality gates
@@ -447,6 +482,20 @@ npx tsc --noEmit
 npm run build
 ```
 
+Shared package and mobile app (run from the repository root):
+
+```bash
+npm ci
+npm run shared:build
+npm run check:shared      # shared typecheck and Vitest tests
+npm run mobile:lint
+npm run mobile:typecheck
+npm run mobile:test
+npm run mobile:export     # Android and iOS bundles
+```
+
+`npm run check:mobile` runs the full shared build and mobile chain. `mise run mobile:check` mirrors the shared and mobile CI jobs.
+
 CI pipeline (`.github/workflows/ci.yml`):
 
 | Job | Purpose |
@@ -454,6 +503,9 @@ CI pipeline (`.github/workflows/ci.yml`):
 | Backend Build / Vet / Format / Lint | Compile, static analysis, `gofmt -l`, golangci-lint |
 | Backend Test | `go test -race` against PostgreSQL, coverage upload |
 | Frontend Lint / Type Check / Build | ESLint, `tsc --noEmit`, production build |
+| Shared Test | Shared build, typecheck and Vitest tests |
+| Mobile Lint / Type Check / Test | Expo ESLint, `tsc --noEmit`, Jest RNTL tests |
+| Mobile Export | Expo export for Android and iOS bundles |
 | Docker Build | Verifies the container image builds |
 | CI Summary | Fails the run if any job failed |
 
@@ -518,6 +570,7 @@ Dumps are produced with `--clean --if-exists`, so a restore replaces the existin
 - The assistant covers sale entry; reporting questions, forecasting and anomaly detection are not implemented.
 - The assistant and receipt OCR require an external OpenAI-compatible provider; both are optional.
 - CORS accepts a configurable list of origins but is intended for a single deployed environment.
+- The mobile app covers dashboard, inventory, product detail, sale entry, the assistant and account. It has no offline mutation queue; push notifications, OCR, barcode scanning, purchasing and reports remain web-only. The web app stays in `frontend/` until a follow-up moves it to `apps/web`.
 - Coverage varies by module; the CI gate is the race-enabled suite, not a coverage threshold.
 
 ---

@@ -13,6 +13,7 @@ import (
 	"github.com/businessos/backend/internal/modules/products"
 	"github.com/businessos/backend/internal/modules/sales"
 	"github.com/businessos/backend/internal/modules/suppliers"
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -192,17 +193,17 @@ func (a *payablesAdapter) SuppliersOwed(businessID uuid.UUID) ([]SupplierDebtInf
 	return infos, nil
 }
 
-func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
+func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config, publishers ...events.Publisher) {
 	productsRepo := products.NewRepository(db)
 	salesRepo := sales.NewRepository(db)
 	inventoryRepo := inventory.NewRepository(db)
 	customersRepo := customers.NewRepository(db)
 	suppliersRepo := suppliers.NewRepository(db)
-	customersSvc := customers.NewService(customersRepo)
+	customersSvc := customers.NewService(customersRepo, publishers...)
 
 	inventoryMover := sales.NewInventoryAdapter(inventoryRepo)
 	customerCharger := sales.NewCustomerAdapter(customersSvc)
-	salesSvc := sales.NewService(salesRepo, inventoryMover, productsRepo, customerCharger, notifications.NewGenerator(db), sales.NewCustomerResolver(customersSvc), pricing.NewService(pricing.NewRepository(db)))
+	salesSvc := sales.NewService(salesRepo, inventoryMover, productsRepo, customerCharger, notifications.NewGenerator(db, publishers...), sales.NewCustomerResolver(customersSvc), pricing.NewService(pricing.NewRepository(db)), publishers...)
 
 	ai := NewAIClient(cfg)
 	log.Printf("assistant: ai base_url=%s model=%s key_set=%t", cfg.AIBaseURL, cfg.AIModel, cfg.AIAPIKey != "")

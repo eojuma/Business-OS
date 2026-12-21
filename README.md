@@ -150,7 +150,8 @@ Business-OS/
 │       ├── router/                  Route wiring for all modules
 │       ├── shared/
 │       │   ├── database/            PostgreSQL and Redis clients
-│       │   ├── middleware/          JWT authentication, CORS, request logging
+│       │   ├── events/              Webhook event types and publisher contract
+│       │   ├── middleware/          JWT/API-key auth, CORS, request logging
 │       │   ├── migrations/          Runner plus embedded SQL migrations
 │       │   ├── response/            JSON envelope helpers
 │       │   └── utils/               Money conversion helpers
@@ -167,6 +168,7 @@ Business-OS/
 │           ├── reports/             Read-only SQL aggregation, no owned tables
 │           ├── analytics/
 │           ├── notifications/
+│           ├── integrations/        API keys, public API and webhooks
 │           ├── assistant/
 │           └── receipts/
 ├── frontend/
@@ -181,6 +183,7 @@ Business-OS/
 │   ├── PRODUCT.md                   Product scope and module plan
 │   ├── RBAC.md                      Role and permission matrix
 │   ├── AUDIT.md                     Audit trail and retention policy
+│   ├── INTEGRATIONS.md              Public API, API keys and webhooks
 │   └── OCR.md                       Receipt OCR flow
 ├── docker-compose.yml               Postgres, Redis, API, web
 ├── Makefile                         Common local tasks
@@ -383,6 +386,8 @@ mise run db:test:up   # start the test PostgreSQL instance
 | `AI_PROVIDER` / `AI_MODEL` / `AI_BASE_URL` | Gemini defaults | OpenAI-compatible assistant provider |
 | `AI_API_KEY` | empty | Required for `/assistant/*`; those routes return `500` without it |
 | `AI_OCR_MODEL` | empty | Vision model for receipt OCR; falls back to `AI_MODEL` |
+| `API_RATE_LIMIT_PER_MINUTE` | `120` | Per-key public API requests allowed per minute |
+| `WEBHOOK_MAX_ATTEMPTS` | `6` | Maximum webhook delivery attempts before marking failed |
 
 ### Frontend
 

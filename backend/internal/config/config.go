@@ -80,6 +80,12 @@ type Config struct {
 	AIModel    string
 	AIBaseURL  string
 
+	// APIRateLimitPerMinute caps public API requests per key per minute.
+	APIRateLimitPerMinute int
+	// WebhookMaxAttempts caps outbound webhook delivery attempts before a
+	// delivery is marked failed.
+	WebhookMaxAttempts int
+
 	// AIOCRModel is the vision-capable model used for receipt OCR. It falls
 	// back to AIModel when unset.
 	AIOCRModel string
@@ -194,6 +200,9 @@ func Load() *Config {
 		AIModel:    getEnv("AI_MODEL", "gemini-3.6-flash"),
 		AIBaseURL:  getEnv("AI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai"),
 		AIOCRModel: getEnv("AI_OCR_MODEL", ""),
+
+		APIRateLimitPerMinute: getEnvInt("API_RATE_LIMIT_PER_MINUTE", 120),
+		WebhookMaxAttempts:    getEnvInt("WEBHOOK_MAX_ATTEMPTS", 6),
 
 		MpesaEnv:                   getEnv("MPESA_ENV", "sandbox"),
 		MpesaBaseURL:               getEnvAlias("MPESA_BASE_URL", "DARAJA_BASE_URL"),

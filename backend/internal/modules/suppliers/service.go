@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -49,9 +50,14 @@ type Service interface {
 	ListPayments(id, businessID uuid.UUID) ([]Payment, error)
 }
 
-type service struct{ repo Repository }
+type service struct {
+	repo      Repository
+	publisher events.Publisher
+}
 
-func NewService(repo Repository) Service { return &service{repo: repo} }
+func NewService(repo Repository, publishers ...events.Publisher) Service {
+	return &service{repo: repo, publisher: events.First(publishers...)}
+}
 
 func (s *service) Create(input CreateInput) (*Supplier, error) {
 	terms := input.PaymentTerms
@@ -416,7 +422,22 @@ func (s *service) RecordPayment(id, businessID uuid.UUID, amount int64, note str
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrSupplierNotFound
 	}
-	return supplier, err
+	if err != nil {
+		return nil, err
+	}
+	if supplier != nil {
+		events.PublishBestEffort(s.publisher, events.Event{
+			BusinessID: businessID,
+			Type:       events.TypePaymentRecorded,
+			Data: map[string]any{
+				"supplier_id":         id,
+				"amount":              amount,
+				"note":                note,
+				"outstanding_balance": supplier.OutstandingBalance,
+			},
+		})
+	}
+	return supplier, nil
 }
 func (s *service) ListPayments(id, businessID uuid.UUID) ([]Payment, error) {
 	return s.repo.ListPayments(id, businessID)

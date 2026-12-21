@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -33,11 +34,14 @@ type Service interface {
 }
 
 type service struct {
-	repo Repository
+	repo      Repository
+	publisher events.Publisher
 }
 
 // NewService builds the invoice service.
-func NewService(repo Repository) Service { return &service{repo: repo} }
+func NewService(repo Repository, publishers ...events.Publisher) Service {
+	return &service{repo: repo, publisher: events.First(publishers...)}
+}
 
 // List returns normalized, computed invoices for the business.
 func (s *service) List(businessID uuid.UUID, filter ListFilter) ([]Invoice, int64, error) {
@@ -83,6 +87,18 @@ func (s *service) RecordPayment(id, businessID uuid.UUID, input RecordPaymentInp
 		return nil, err
 	}
 	invoice.Compute(time.Now())
+	events.PublishBestEffort(s.publisher, events.Event{
+		BusinessID: businessID,
+		Type:       events.TypePaymentRecorded,
+		Data: map[string]any{
+			"invoice_id":     invoice.ID,
+			"invoice_number": invoice.InvoiceNumber,
+			"customer_id":    invoice.CustomerID,
+			"amount":         input.Amount,
+			"note":           strings.TrimSpace(input.Note),
+			"status":         invoice.Status,
+		},
+	})
 	return invoice, nil
 }
 

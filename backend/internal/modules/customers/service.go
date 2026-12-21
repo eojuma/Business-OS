@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -64,11 +65,12 @@ type Service interface {
 }
 
 type service struct {
-	repo Repository
+	repo      Repository
+	publisher events.Publisher
 }
 
-func NewService(repo Repository) Service {
-	return &service{repo: repo}
+func NewService(repo Repository, publishers ...events.Publisher) Service {
+	return &service{repo: repo, publisher: events.First(publishers...)}
 }
 
 func (s *service) Create(input CreateInput) (*Customer, error) {
@@ -164,7 +166,22 @@ func (s *service) RecordPayment(id, businessID uuid.UUID, amount int64, note str
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrCustomerNotFound
 	}
-	return c, err
+	if err != nil {
+		return nil, err
+	}
+	if c != nil {
+		events.PublishBestEffort(s.publisher, events.Event{
+			BusinessID: businessID,
+			Type:       events.TypePaymentRecorded,
+			Data: map[string]any{
+				"customer_id": id,
+				"amount":      amount,
+				"note":        note,
+				"balance":     c.Balance,
+			},
+		})
+	}
+	return c, nil
 }
 
 func (s *service) ListPayments(id, businessID uuid.UUID) ([]Payment, error) {

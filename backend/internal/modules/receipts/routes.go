@@ -12,6 +12,7 @@ import (
 	"github.com/businessos/backend/internal/modules/purchases"
 	"github.com/businessos/backend/internal/modules/sales"
 	"github.com/businessos/backend/internal/modules/suppliers"
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -120,22 +121,23 @@ func (a *saleAdapter) CreateSale(input SaleInput) (*SaleCommitResult, error) {
 }
 
 // RegisterRoutes wires the receipts module and mounts its endpoints.
-func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config) {
+func RegisterRoutes(rg *gin.RouterGroup, db *gorm.DB, cfg *config.Config, publishers ...events.Publisher) {
 	productsRepo := products.NewRepository(db)
 	inventoryRepo := inventory.NewRepository(db)
 	suppliersRepo := suppliers.NewRepository(db)
 	customersRepo := customers.NewRepository(db)
-	customersSvc := customers.NewService(customersRepo)
+	customersSvc := customers.NewService(customersRepo, publishers...)
 
-	purchasesSvc := purchases.NewService(purchases.NewRepository(db), inventoryRepo, suppliersRepo, productsRepo)
+	purchasesSvc := purchases.NewService(purchases.NewRepository(db), inventoryRepo, suppliersRepo, productsRepo, publishers...)
 	salesSvc := sales.NewService(
 		sales.NewRepository(db),
 		sales.NewInventoryAdapter(inventoryRepo),
 		productsRepo,
 		sales.NewCustomerAdapter(customersSvc),
-		notifications.NewGenerator(db),
+		notifications.NewGenerator(db, publishers...),
 		sales.NewCustomerResolver(customersSvc),
 		pricing.NewService(pricing.NewRepository(db)),
+		publishers...,
 	)
 
 	svc := NewService(

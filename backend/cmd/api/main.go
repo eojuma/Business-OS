@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/businessos/backend/internal/config"
+	"github.com/businessos/backend/internal/modules/integrations"
 	"github.com/businessos/backend/internal/modules/invoices"
 	"github.com/businessos/backend/internal/modules/notifications"
 	"github.com/businessos/backend/internal/modules/purchases"
@@ -79,15 +80,21 @@ func main() {
 		log.Fatalf("failed to run migrations: %v", err)
 	}
 
+	integrationPublisher := integrations.NewPublisher(db)
+
 	// Background alerts: low stock and credit limits. Runs once at startup
 	// and then every 15 minutes.
-	notifications.StartScheduler(db, 15*time.Minute)
+	notifications.StartScheduler(db, 15*time.Minute, integrationPublisher)
 
 	// Automated reorder: drafts purchase orders for items at/below their
 	// reorder point, grouped by preferred supplier, and alerts via the
 	// notifications generator above.
-	notifGenerator := notifications.NewGenerator(db)
+	notifGenerator := notifications.NewGenerator(db, integrationPublisher)
 	purchases.StartReorderScheduler(db, notifGenerator, 15*time.Minute)
+
+	// Outbound webhooks: claim due deliveries and POST signed payloads with
+	// retries. Stops before the HTTP server drains on shutdown.
+	stopDispatcher := integrations.StartDispatcher(db, cfg)
 
 	// Credit dunning: email overdue customers on the configured cadence.
 	mailer := email.NewFromConfig(cfg)
@@ -111,6 +118,7 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
+	stopDispatcher()
 	log.Printf("business-os api shutting down")
 
 	// Drain HTTP handlers first so no request can enqueue more background work,

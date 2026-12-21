@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/businessos/backend/internal/modules/products"
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/businessos/backend/internal/shared/tax"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -76,10 +77,11 @@ type service struct {
 	inventory InventoryReceiver
 	suppliers SupplierCharger
 	products  ProductCostUpdater
+	publisher events.Publisher
 }
 
-func NewService(repo Repository, inventory InventoryReceiver, suppliers SupplierCharger, products ProductCostUpdater) Service {
-	return &service{repo: repo, inventory: inventory, suppliers: suppliers, products: products}
+func NewService(repo Repository, inventory InventoryReceiver, suppliers SupplierCharger, products ProductCostUpdater, publishers ...events.Publisher) Service {
+	return &service{repo: repo, inventory: inventory, suppliers: suppliers, products: products, publisher: events.First(publishers...)}
 }
 
 // buildLineItems validates the requested quantities and computes tax-aware
@@ -193,7 +195,26 @@ func (s *service) Receive(id, businessID uuid.UUID, input ReceiveInput) (*Purcha
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrPurchaseNotFound
 	}
-	return p, err
+	if err != nil {
+		return nil, err
+	}
+	if p != nil {
+		events.PublishBestEffort(s.publisher, events.Event{
+			BusinessID: businessID,
+			Type:       events.TypePurchaseReceived,
+			Data: map[string]any{
+				"purchase_id":  p.ID,
+				"po_number":    p.PONumber,
+				"supplier_id":  p.SupplierID,
+				"location_id":  p.LocationID,
+				"status":       p.Status,
+				"total_amount": p.TotalAmount,
+				"amount_paid":  p.AmountPaid,
+				"received_at":  p.ReceivedAt,
+			},
+		})
+	}
+	return p, nil
 }
 
 func (s *service) Update(id, businessID uuid.UUID, input UpdateInput) (*Purchase, error) {

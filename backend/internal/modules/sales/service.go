@@ -9,6 +9,7 @@ import (
 
 	"github.com/businessos/backend/internal/modules/pricing"
 	"github.com/businessos/backend/internal/modules/products"
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/businessos/backend/internal/shared/tax"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -143,10 +144,31 @@ type service struct {
 	notifier  LowStockNotifier
 	resolver  CustomerResolver
 	pricing   pricing.Quoter
+	publisher events.Publisher
 }
 
-func NewService(repo Repository, inventory InventoryMover, products ProductLookup, customers CustomerCharger, notifier LowStockNotifier, resolver CustomerResolver, quoter pricing.Quoter) Service {
-	return &service{repo: repo, inventory: inventory, products: products, customers: customers, notifier: notifier, resolver: resolver, pricing: quoter}
+func NewService(repo Repository, inventory InventoryMover, products ProductLookup, customers CustomerCharger, notifier LowStockNotifier, resolver CustomerResolver, quoter pricing.Quoter, publishers ...events.Publisher) Service {
+	return &service{repo: repo, inventory: inventory, products: products, customers: customers, notifier: notifier, resolver: resolver, pricing: quoter, publisher: events.First(publishers...)}
+}
+
+func (s *service) publishSaleCreated(sale *Sale) {
+	if sale == nil || sale.SaleType == SaleTypeQuotation {
+		return
+	}
+	events.PublishBestEffort(s.publisher, events.Event{
+		BusinessID: sale.BusinessID,
+		Type:       events.TypeSaleCreated,
+		Data: map[string]any{
+			"sale_id":      sale.ID,
+			"sale_type":    sale.SaleType,
+			"customer_id":  sale.CustomerID,
+			"location_id":  sale.LocationID,
+			"total_amount": sale.TotalAmount,
+			"tax_amount":   sale.TaxAmount,
+			"discount":     sale.Discount,
+			"created_at":   sale.CreatedAt,
+		},
+	})
 }
 
 // buildSaleLines prices each product line and snapshots its tax details. Tax is
@@ -387,6 +409,7 @@ func (s *service) CreateSale(input CreateSaleInput) (*Sale, error) {
 			}
 		}
 	}
+	s.publishSaleCreated(sale)
 
 	return sale, nil
 }
@@ -451,6 +474,7 @@ func (s *service) ConvertQuotation(id, businessID uuid.UUID, input ConvertInput)
 			}
 		}
 	}
+	s.publishSaleCreated(sale)
 
 	return sale, nil
 }

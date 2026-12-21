@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/businessos/backend/internal/modules/salestargets"
+	"github.com/businessos/backend/internal/shared/events"
 	"github.com/businessos/backend/internal/shared/salesmetrics"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -15,12 +16,29 @@ import (
 // Generator scans business data and persists notifications for conditions
 // that need attention. It is meant to run on a schedule, not on request.
 type Generator struct {
-	repo Repository
-	db   *gorm.DB
+	repo      Repository
+	db        *gorm.DB
+	publisher events.Publisher
 }
 
-func NewGenerator(db *gorm.DB) *Generator {
-	return &Generator{repo: NewRepository(db), db: db}
+func NewGenerator(db *gorm.DB, publishers ...events.Publisher) *Generator {
+	return &Generator{repo: NewRepository(db), db: db, publisher: events.First(publishers...)}
+}
+
+func (g *Generator) publishLowStock(businessID, locationID, productID uuid.UUID, productName, locationName, severity string, quantity, threshold int64) {
+	events.PublishBestEffort(g.publisher, events.Event{
+		BusinessID: businessID,
+		Type:       events.TypeStockLow,
+		Data: map[string]any{
+			"product_id":    productID,
+			"product_name":  productName,
+			"location_id":   locationID,
+			"location_name": locationName,
+			"quantity":      quantity,
+			"threshold":     threshold,
+			"severity":      severity,
+		},
+	})
 }
 
 type lowStockRow struct {
@@ -105,6 +123,7 @@ func (g *Generator) GenerateLowStock() (int, error) {
 		if err := g.repo.Create(n); err != nil {
 			return created, err
 		}
+		g.publishLowStock(row.BusinessID, row.LocationID, row.ProductID, row.ProductName, row.LocationName, severity, row.Quantity, row.Threshold)
 		created++
 	}
 	return created, nil
@@ -213,7 +232,7 @@ func (g *Generator) NotifyProductLowStock(businessID, locationID, productID uuid
 	}
 
 	entityID := row.ProductID
-	return g.repo.Create(&Notification{
+	err = g.repo.Create(&Notification{
 		BusinessID: row.BusinessID,
 		Type:       TypeLowStock,
 		Severity:   severity,
@@ -224,6 +243,11 @@ func (g *Generator) NotifyProductLowStock(businessID, locationID, productID uuid
 		EntityName: row.ProductName,
 		LocationID: &locationID,
 	})
+	if err != nil {
+		return err
+	}
+	g.publishLowStock(row.BusinessID, row.LocationID, row.ProductID, row.ProductName, row.LocationName, severity, row.Quantity, row.Threshold)
+	return nil
 }
 
 // NotifyReorderDraft records that an automated draft purchase order was
@@ -395,9 +419,9 @@ func (g *Generator) Run() {
 // StartScheduler runs generation immediately, then on every tick for the
 // lifetime of the process. Intended to be called from main as a goroutine.
 // Returns a stop function to gracefully shut down the scheduler.
-func StartScheduler(db *gorm.DB, interval time.Duration) func() {
+func StartScheduler(db *gorm.DB, interval time.Duration, publishers ...events.Publisher) func() {
 	ctx, cancel := context.WithCancel(context.Background())
-	g := NewGenerator(db)
+	g := NewGenerator(db, publishers...)
 	go func() {
 		g.Run()
 		ticker := time.NewTicker(interval)

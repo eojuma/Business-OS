@@ -79,6 +79,9 @@ const (
 	ReceiptUse   Permission = "receipts:use"
 
 	AuditRead Permission = "audit:read"
+
+	IntegrationsRead   Permission = "integrations:read"
+	IntegrationsManage Permission = "integrations:manage"
 )
 
 // AllRoles lists every supported role in display order.
@@ -103,6 +106,7 @@ var allPermissions = []Permission{
 	NotificationRead, NotificationWrite,
 	AssistantUse, ReceiptUse,
 	AuditRead,
+	IntegrationsRead, IntegrationsManage,
 }
 
 var matrix = map[string]map[Permission]bool{
